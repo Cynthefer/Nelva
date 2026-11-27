@@ -1,0 +1,39 @@
+.TH NELVA 1 "2026" "Nelva 0.0.1" "User Commands"
+.SH NAME
+nelva \- lightweight digital audio workstation
+.SH SYNOPSIS
+.B nelva
+[\fIOPTIONS\fR] [\fIPROJECT.nelva\fR]
+.SH DESCRIPTION
+.B Nelva
+is a lightweight digital audio workstation for Linux, built on ALSA
+and X11 with no third-party runtime dependencies.
+.SH OPTIONS
+.TP
+.B \-\-version
+Print version, author, and license information.
+.TP
+.B \-\-help
+Show usage summary.
+.TP
+.B \-\-audio\-device \fIDEVICE\fR
+Select ALSA PCM device (default: \fIdefault\fR).
+.TP
+.B \-\-buffer\-size \fIFRAMES\fR
+Set ALSA period size in frames (default: 256).
+.SH FILES
+.TP
+.I ~/.config/nelva/
+Per-user configuration.
+.TP
+.I ~/.local/share/nelva/
+Per-user data (recent projects, autosave).
+.SH EXIT STATUS
+0 on success, non-zero on error. See \fIdocs/BUILDING.md\fR.
+.SH AUTHOR
+Ntando Khanyile <cynthefer@gmail.com>
+.SH LICENSE
+MIT. See /usr/share/doc/nelva/LICENSE.
+.SH SEE ALSO
+.BR aplay (1),
+.BR jackd (1)

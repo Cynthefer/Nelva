@@ -1,0 +1,32 @@
+#!/usr/bin/make -f
+%:
+	dh $@
+
+override_dh_auto_build:
+	$(MAKE) release
+
+override_dh_auto_test:
+	$(MAKE) test
+
+override_dh_auto_install:
+	install -Dm0755 build/nelva \
+	    debian/nelva/usr/bin/nelva
+	install -Dm0644 packaging/nelva.desktop \
+	    debian/nelva/usr/share/applications/nelva.desktop
+	install -Dm0644 packaging/nelva.png \
+	    debian/nelva/usr/share/icons/hicolor/256x256/apps/nelva.png
+	install -Dm0644 packaging/nelva.png \
+	    debian/nelva/usr/share/pixmaps/nelva.png
+	install -Dm0644 LICENSE \
+	    debian/nelva/usr/share/doc/nelva/LICENSE
+	install -Dm0644 README.md \
+	    debian/nelva/usr/share/doc/nelva/README.md
+	install -Dm0644 CHANGELOG.md \
+	    debian/nelva/usr/share/doc/nelva/CHANGELOG.md
+	install -Dm0644 packaging/nelva.1 \
+	    debian/nelva/usr/share/man/man1/nelva.1
+	gzip -9n debian/nelva/usr/share/man/man1/nelva.1
+
+override_dh_auto_clean:
+	$(MAKE) clean
+	dh_auto_clean

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Nelva
+GenericName=Digital Audio Workstation
+Comment=Lightweight DAW for Linux
+Exec=nelva %F
+Icon=nelva
+Terminal=false
+Categories=AudioVideo;Audio;Music;Sequencer;Multimedia;
+MimeType=application/x-nelva-project;
+Keywords=audio;daw;music;sequencer;nelva;
+StartupNotify=true
+StartupWMClass=Nelva

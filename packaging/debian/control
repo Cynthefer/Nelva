@@ -1,0 +1,23 @@
+Source: nelva
+Section: sound
+Priority: optional
+Maintainer: Ntando Khanyile <cynthefer@gmail.com>
+Build-Depends: debhelper-compat (= 13),
+               build-essential,
+               libasound2-dev,
+               libx11-dev,
+               libxext-dev
+Standards-Version: 4.6.2
+Homepage: https://github.com/Cynthefer/Nelva
+Rules-Requires-Root: no
+Vcs-Git: https://github.com/Cynthefer/Nelva.git
+Vcs-Browser: https://github.com/Cynthefer/Nelva
+
+Package: nelva
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: lightweight digital audio workstation
+ Nelva is a minimal, enterprise-grade digital audio workstation
+ for Linux, built directly on ALSA and X11 with no third-party
+ runtime libraries. It provides low-latency audio playback,
+ WAV loading, transport controls, and a simple synth voice.

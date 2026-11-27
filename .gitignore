@@ -53,3 +53,22 @@ dkms.conf
 
 # debug information files
 *.dwo
+
+build/
+
+# Packaging artifacts
+packaging/debian/nelva/
+packaging/debian/debian/
+packaging/debian/.debhelper/
+packaging/debian/*.debhelper
+packaging/debian/*.substvars
+packaging/debian/files
+packaging/rpm/BUILD/
+packaging/rpm/RPMS/
+packaging/rpm/SRPMS/
+packaging/rpm/BUILDROOT/
+packaging/arch/pkg/
+packaging/arch/src/
+packaging/arch/*.pkg.tar.*
+*.deb
+*.rpm

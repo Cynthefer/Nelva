@@ -4,115 +4,100 @@
 
 include config.mk
 
-# --- Source discovery ---
-SRCS            := $(shell find $(SRC_DIR) -name '*.c' 2>/dev/null | sort)
-OBJS            := $(patsubst $(SRC_DIR)/%.c,$(OBJ_DIR)/%.o,$(SRCS))
-DEPS            := $(OBJS:.o=.d)
+# 1. Find all C and ASM files
+C_SRCS          := $(shell find $(SRC_DIR) -name '*.c' 2>/dev/null | sort)
+ASM_SRCS        := $(shell find asm -name '*.S' 2>/dev/null | sort)
 
-# --- Generated headers ---
+# 2. Generate object file paths
+C_OBJS          := $(patsubst $(SRC_DIR)/%.c,$(OBJ_DIR)/%.o,$(C_SRCS))
+ASM_OBJS        := $(patsubst asm/%.S,$(OBJ_DIR)/asm/%.o,$(ASM_SRCS))
+OBJS            := $(C_OBJS) $(ASM_OBJS)
+
+# 3. Wayland protocol generation
+WL_PROTO_DIR    := $(GEN_DIR)/wayland
+WL_XML          := $(WL_PROTO_DIR)/xdg-shell.xml
+WL_HDR          := $(WL_PROTO_DIR)/xdg-shell-client-protocol.h
+WL_SRC          := $(WL_PROTO_DIR)/xdg-shell-protocol.c
+WL_OBJ          := $(OBJ_DIR)/wayland/xdg-shell-protocol.o
+
+# 4. Version header
 VERSION_HDR     := $(GEN_DIR)/nelva_version.h
 
-.PHONY: all debug release asan test clean install uninstall dist help
+.PHONY: all debug release asan bench test clean install dist help
 
 all: debug
 
-# Pass MODE explicitly down to the sub-make to prevent losing flags
-debug release asan:
+debug release asan bench:
 	@$(MAKE) MODE=$@ $(BIN)
 
-$(BIN): $(OBJS) $(VERSION_HDR)
+$(BIN): $(OBJS) $(WL_OBJ) $(VERSION_HDR)
 	@mkdir -p $(dir $@)
-	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
+	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(WL_OBJ) $(LIBS)
 	@echo "  [LD]  $@"
 
-$(OBJ_DIR)/%.o: $(SRC_DIR)/%.c $(VERSION_HDR)
+# --- C Compilation ---
+$(OBJ_DIR)/%.o: $(SRC_DIR)/%.c $(VERSION_HDR) $(WL_HDR)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 	@echo "  [CC]  $<"
 
+# --- ASM Compilation (GNU as) ---
+$(OBJ_DIR)/asm/%.o: asm/%.S
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+	@echo "  [AS]  $<"
+
+# --- Wayland Generation ---
+WL_XML_SYS      := /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
+
+$(WL_PROTO_DIR)/%.xml:
+	@mkdir -p $(WL_PROTO_DIR)
+	@echo "Using system Wayland protocol: $(WL_XML_SYS)"
+	cp $(WL_XML_SYS) $@
+
+$(WL_HDR): $(WL_XML)
+	$(WAYLAND_SCANNER) client-header $< $@
+	@echo "  [GEN] $@"
+
+$(WL_SRC): $(WL_XML)
+	$(WAYLAND_SCANNER) private-code $< $@
+	@echo "  [GEN] $@"
+
+$(WL_OBJ): $(WL_SRC) $(WL_HDR)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+	@echo "  [CC]  $<"
+
+# --- Version Generation ---
 $(VERSION_HDR):
 	@mkdir -p $(GEN_DIR)
-	@printf '/* Auto-generated - do not edit */\n' > $@
-	@printf '#ifndef NELVA_VERSION_H\n'              >> $@
-	@printf '#define NELVA_VERSION_H\n\n'            >> $@
+	@printf '/* Auto-generated */\n' > $@
+	@printf '#ifndef NELVA_VERSION_H\n#define NELVA_VERSION_H\n\n' >> $@
 	@printf '#define NELVA_VERSION    "%s"\n'  "$(NELVA_VERSION)" >> $@
 	@printf '#define NELVA_AUTHOR     "%s"\n'  "$(NELVA_AUTHOR)"  >> $@
 	@printf '#define NELVA_EMAIL      "%s"\n'  "$(NELVA_EMAIL)"   >> $@
 	@printf '#define NELVA_REPO       "%s"\n'  "$(NELVA_REPO)"    >> $@
-	@printf '\n#endif\n'                             >> $@
+	@printf '\n#endif\n' >> $@
 
+# --- Test & Bench ---
 test: $(BIN)
-	@$(MAKE) -C $(TEST_DIR) MODE=$(MODE)
+	@$(MAKE) -C tests MODE=$(MODE)
 
-# --- Installation Paths (FHS-compliant) ---
-PREFIX          ?= /usr
-DESTDIR         ?=
-BINDIR          ?= $(PREFIX)/bin
-DATADIR         ?= $(PREFIX)/share
-DOCDIR          ?= $(DATADIR)/doc/nelva
-MANDIR          ?= $(DATADIR)/man
-APPDIR          ?= $(DATADIR)/applications
-ICONDIR         ?= $(DATADIR)/icons/hicolor/256x256/apps
-PIXMAPDIR       ?= $(DATADIR)/pixmaps
-
-install: release
-	install -d $(DESTDIR)$(BINDIR)
-	install -m 0755 $(BIN) $(DESTDIR)$(BINDIR)/nelva
-
-	install -d $(DESTDIR)$(APPDIR)
-	install -m 0644 packaging/nelva.desktop $(DESTDIR)$(APPDIR)/nelva.desktop
-
-	install -d $(DESTDIR)$(ICONDIR)
-	install -m 0644 packaging/nelva.png $(DESTDIR)$(ICONDIR)/nelva.png
-
-	install -d $(DESTDIR)$(PIXMAPDIR)
-	install -m 0644 packaging/nelva.png $(DESTDIR)$(PIXMAPDIR)/nelva.png
-
-	install -d $(DESTDIR)$(DOCDIR)
-	install -m 0644 LICENSE      $(DESTDIR)$(DOCDIR)/LICENSE
-	install -m 0644 README.md    $(DESTDIR)$(DOCDIR)/README.md
-	install -m 0644 CHANGELOG.md $(DESTDIR)$(DOCDIR)/CHANGELOG.md
-
-	install -d $(DESTDIR)$(MANDIR)/man1
-	install -m 0644 packaging/nelva.1 $(DESTDIR)$(MANDIR)/man1/nelva.1
-	-gzip -9nf $(DESTDIR)$(MANDIR)/man1/nelva.1 2>/dev/null || true
-
-	-update-desktop-database $(DESTDIR)$(APPDIR) 2>/dev/null || true
-	-gtk-update-icon-cache -q $(DESTDIR)$(DATADIR)/icons/hicolor 2>/dev/null || true
-
-	@echo "Installed Nelva $(NELVA_VERSION) to $(DESTDIR)$(PREFIX)"
-
-uninstall:
-	rm -f  $(DESTDIR)$(BINDIR)/nelva
-	rm -f  $(DESTDIR)$(APPDIR)/nelva.desktop
-	rm -f  $(DESTDIR)$(ICONDIR)/nelva.png
-	rm -f  $(DESTDIR)$(PIXMAPDIR)/nelva.png
-	rm -rf $(DESTDIR)$(DOCDIR)
-	rm -f  $(DESTDIR)$(MANDIR)/man1/nelva.1 $(DESTDIR)$(MANDIR)/man1/nelva.1.gz
-	-update-desktop-database $(DESTDIR)$(APPDIR) 2>/dev/null || true
-	-gtk-update-icon-cache -q $(DESTDIR)$(DATADIR)/icons/hicolor 2>/dev/null || true
-	@echo "Uninstalled Nelva from $(DESTDIR)$(PREFIX)"
-
-dist: clean
-	@mkdir -p $(BUILD_DIR)
-	tar --exclude='./$(BUILD_DIR)' --exclude='./.git' \
-	    --transform 's,^\.,nelva-$(NELVA_VERSION),' \
-	    -czf $(BUILD_DIR)/nelva-$(NELVA_VERSION).tar.gz .
-	@echo "Created $(BUILD_DIR)/nelva-$(NELVA_VERSION).tar.gz"
+bench: $(BIN)
+	@$(MAKE) -C bench MODE=bench
 
 clean:
 	rm -rf $(BUILD_DIR)
-	@$(MAKE) -C $(TEST_DIR) clean 2>/dev/null || true
+	@$(MAKE) -C tests clean 2>/dev/null || true
+	@$(MAKE) -C bench clean 2>/dev/null || true
 
 help:
-	@echo "Nelva $(NELVA_VERSION) - build targets:"
-	@echo "  make            debug build (default)"
-	@echo "  make release    optimized build (-O2 -Werror)"
-	@echo "  make asan       AddressSanitizer + UBSan build"
-	@echo "  make test       build and run unit tests"
-	@echo "  make install    install systemwide (needs sudo)"
-	@echo "  make uninstall  remove installed binary"
-	@echo "  make dist       create source tarball"
-	@echo "  make clean      remove build artifacts"
+	@echo "Nelva $(NELVA_VERSION)"
+	@echo "  make            Debug build"
+	@echo "  make release    Optimized build (-O2 -Werror)"
+	@echo "  make asan       Sanitizer build"
+	@echo "  make test       Run unit tests"
+	@echo "  make bench      Run performance benchmarks"
+	@echo "  make clean      Remove build artifacts"
 
--include $(DEPS)
+-include $(OBJS:.o=.d)

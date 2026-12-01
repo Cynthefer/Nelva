@@ -1,0 +1,23 @@
+{
+    "configurations": [
+        {
+            "name": "Linux",
+            "includePath": [
+                "${workspaceFolder}/**"
+            ],
+            "defines": [],
+            "compilerPath": "/usr/bin/clang",
+            "cStandard": "gnu17",
+            "cppStandard": "gnu++17",
+            "intelliSenseMode": "linux-clang-x64"
+        }
+    ],
+    "includePath": [
+        "${workspaceFolder}/include",
+        "${workspaceFolder}/build/gen",
+        "/usr/include",
+        "/usr/include/pipewire-0.3",
+        "/usr/include/spa-0.2"
+    ],
+    "version": 4
+}

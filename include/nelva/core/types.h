@@ -7,13 +7,14 @@
 
 /**
  * @file types.h
- * @brief Fundamental type definitions for the Nelva engine.
+ * @brief Core type definitions and compiler abstraction macros.
  * 
- * This header defines fixed-width aliases to ensure the codebase 
- * behaves identically on 32-bit and 64-bit architectures. It is 
- * mandatory to use these aliases instead of native C types 
- * (e.g., use @c u32 instead of @c unsigned int) to prevent 
- * architecture-dependent bugs in DSP and file I/O.
+ * This file establishes the foundation of the Nelva codebase. It guarantees
+ * architecture independence (32-bit and 64-bit), provides real-time safety
+ * compiler hints, and enforces strict data sizes.
+ * 
+ * @note NEVER use native C types (like `int` or `long`) in the codebase.
+ *       Always use the fixed-width types defined here.
  */
 
 #ifndef NELVA_CORE_TYPES_H
@@ -21,7 +22,6 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include <math.h>
 #include <stdbool.h>
 
 /* ==========================================================================
@@ -47,112 +47,96 @@ typedef int32_t  i32;
 typedef int64_t  i64;
 
 /* ==========================================================================
- * AUDIO-SPECIFIC TYPES
+ * AUDIO & DSP TYPES
  * ========================================================================== */
 
-/**
+/** 
  * @brief Internal audio sample format.
  * 
- * Nelva uses 32-bit floating-point for all internal audio processing.
- * Values are normalized to the range [-1.0f, 1.0f]. Conversion to 
- * integer formats (like 16-bit PCM) only happens at the final I/O 
- * boundary (e.g., ALSA or WAV writing).
+ * Nelva processes all audio as 32-bit floating point, normalized between
+ * -1.0f and 1.0f. Conversion to integer formats happens only at I/O.
  */
-typedef float nelva_f32;
+typedef float    f32;
 
-/**
- * @brief Sample frame index.
- * 
- * Represents a discrete point in time in the audio stream. 
- * This is deliberately 64-bit even on 32-bit systems to prevent 
- * integer overflow during long recording sessions. At 48kHz, a 
- * 32-bit counter overflows in ~24 hours; a 64-bit counter takes 
- * billions of years.
- */
-typedef uint64_t nelva_frame_t;
+/** @brief High-precision floating point for timing calculations. */
+typedef double   f64;
 
-/**
+/** 
  * @brief Memory size and buffer indexing type.
  * 
  * Matches the native pointer width of the target architecture 
- * (32-bit on x86, 64-bit on x86_64). Used for array indexing and 
- * buffer lengths to avoid implicit truncation warnings.
+ * (32-bit on i386/armhf, 64-bit on x86_64/aarch64). Used for array 
+ * indexing and buffer lengths to ensure architecture independence.
  */
-typedef size_t nelva_size_t;
+typedef size_t   nelva_size_t;
 
 /* ==========================================================================
- * VERSIONING
+ * COMPILER ABSTRACTION MACROS (REAL-TIME SAFETY)
  * ========================================================================== */
 
-/**
- * @brief Project version macros.
+/** 
+ * @brief Force a function to be inlined.
  * 
- * These are generated at build time by the Makefile into 
- * <code>build/gen/nelva_version.h</code> to ensure the binary 
- * always reports the correct version without hardcoding it in C files.
+ * Use sparingly, and ONLY on proven hot paths (e.g., DSP inner loops).
  */
-#include "nelva_version.h"
+#define NELVA_FORCEINLINE static inline __attribute__((always_inline))
+
+/** 
+ * @brief Hint to the compiler that a branch is highly likely.
+ * @param x Expression to evaluate.
+ */
+#define NELVA_LIKELY(x)   __builtin_expect(!!(x), 1)
+
+/** 
+ * @brief Hint to the compiler that a branch is highly unlikely (e.g., error paths).
+ * @param x Expression to evaluate.
+ */
+#define NELVA_UNLIKELY(x) __builtin_expect(!!(x), 0)
+
+/** @brief Typical cacheline size on x86-64 and aarch64. */
+#define NELVA_CACHELINE 64
+
+/** 
+ * @brief Align a struct or variable to a specific byte boundary.
+ * @param n The alignment boundary (usually NELVA_CACHELINE).
+ */
+#define NELVA_ALIGNED(n) __attribute__((aligned(n)))
 
 /* ==========================================================================
- * UI / RENDERING HELPERS
+ * COMPILE-TIME ASSERTIONS
  * ========================================================================== */
 
 /**
- * @brief Blend two RGBA colors.
- * @param a   Source color (0xAARRGGBB).
- * @param b   Destination color.
- * @param t   Blend factor [0.0, 1.0]. 0 = a, 1 = b.
+ * @brief Enforce a condition at compile time.
+ * 
+ * C11's `_Static_assert`. If the condition is false, the build fails
+ * immediately with the provided message.
  */
-static inline u32 nelva_color_lerp(u32 a, u32 b, float t)
-{
-    u32 ar = (a >> 16) & 0xFF, ag = (a >> 8) & 0xFF, ab = a & 0xFF, aa = (a >> 24) & 0xFF;
-    u32 br = (b >> 16) & 0xFF, bg = (b >> 8) & 0xFF, bb = b & 0xFF, ba = (b >> 24) & 0xFF;
-    u32 r = (u32)((float)ar + ((float)br - (float)ar) * t);
-    u32 g = (u32)((float)ag + ((float)bg - (float)ag) * t);
-    u32 bl = (u32)((float)ab + ((float)bb - (float)ab) * t);
-    u32 al = (u32)((float)aa + ((float)ba - (float)aa) * t);
-    return (al << 24) | (r << 16) | (g << 8) | bl;
-}
+#define NELVA_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
 
-/**
- * @brief Alpha-blend a source color over a destination color.
- * @param src  Source color (with alpha).
- * @param dst  Destination color (opaque).
- */
-static inline u32 nelva_color_blend(u32 src, u32 dst)
-{
-    u32 sa = (src >> 24) & 0xFF;
-    if (sa == 255) return src;
-    if (sa == 0)   return dst;
-    float t = (float)sa / 255.0f;
-    return nelva_color_lerp(dst, src, t);
-}
+/* Ensure our fundamental types match their expected byte sizes. */
+NELVA_STATIC_ASSERT(sizeof(u32) == 4, "u32 must be exactly 4 bytes");
+NELVA_STATIC_ASSERT(sizeof(u64) == 8, "u64 must be exactly 8 bytes");
+NELVA_STATIC_ASSERT(sizeof(f32)  == 4, "f32 must be exactly 4 bytes");
 
-/**
- * @brief Linear interpolation between two floats.
- */
-static inline float nelva_lerp(float a, float b, float t)
-{
-    return a + (b - a) * t;
-}
+/* ==========================================================================
+ * ARCHITECTURE DETECTION
+ * ========================================================================== */
 
-/**
- * @brief Smooth ease-in-out cubic.
- */
-static inline float nelva_ease_in_out(float t)
-{
-    if (t < 0.5f) return 4.0f * t * t * t;
-    float f = t - 1.0f;
-    return 1.0f + 4.0f * f * f * f;
-}
+#if UINTPTR_MAX == 0xFFFFFFFF
+  /** @brief Defined if compiling for a 32-bit architecture (i386, armhf). */
+  #define NELVA_ARCH_32BIT 1
+#elif UINTPTR_MAX == 0xFFFFFFFFFFFFFFFF
+  /** @brief Defined if compiling for a 64-bit architecture (x86_64, aarch64). */
+  #define NELVA_ARCH_64BIT 1
+#else
+  #error "Unsupported pointer size. Nelva supports 32-bit and 64-bit only."
+#endif
 
-/**
- * @brief Exponential decay (for smooth animation approaching a target).
- */
-static inline float nelva_smooth(float current, float target, float speed, float dt)
-{
-    float k = 1.0f - expf(-speed * dt);
-    return current + (target - current) * k;
-}
+/* ==========================================================================
+ * VERSION
+ * ========================================================================== */
+
+#include "nelva_version.h"
 
 #endif /* NELVA_CORE_TYPES_H */

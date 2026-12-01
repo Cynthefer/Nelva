@@ -7,15 +7,14 @@
 
 /**
  * @file log.h
- * @brief Levelled logging system.
- * 
- * The logging system is designed to be lightweight and safe. 
- * It uses an atomic variable for the log level so it can be 
- * changed from the UI thread while the audio thread is running.
- * 
- * @warning Do not use logging functions (except ERROR) inside the 
- *          real-time audio callback. Writing to stderr can block 
- *          and cause audio dropouts.
+ * @brief Thread-safe, level-filtered logging.
+ *
+ * The log level is stored atomically, so it can be changed at runtime from
+ * the UI thread without touching the audio thread.
+ *
+ * @warning Do not log from the audio callback. `fprintf` may acquire locks
+ *          internally and can cause audio dropouts. Use it only from the
+ *          main thread or a dedicated non-RT worker.
  */
 
 #ifndef NELVA_CORE_LOG_H
@@ -23,54 +22,44 @@
 
 #include "nelva/core/types.h"
 
-/**
- * @brief Log severity levels.
- */
+/** @brief Log severity levels. */
 typedef enum {
     NELVA_LOG_TRACE = 0, /**< Extremely detailed tracing. */
     NELVA_LOG_DEBUG = 1, /**< Debugging information. */
     NELVA_LOG_INFO  = 2, /**< General informational messages. */
-    NELVA_LOG_WARN  = 3, /**< Warnings (recoverable issues). */
-    NELVA_LOG_ERROR = 4, /**< Errors (operation failed). */
-    NELVA_LOG_NONE  = 5, /**< Disable logging entirely. */
+    NELVA_LOG_WARN  = 3, /**< Recoverable issues. */
+    NELVA_LOG_ERROR = 4, /**< Failures. */
+    NELVA_LOG_NONE  = 5  /**< Suppress all output. */
 } nelva_log_level_t;
 
 /**
- * @brief Initialize the logging subsystem.
- * 
- * @param level The initial maximum log level to output.
+ * @brief Initialize logging with a default level.
+ * @param level Initial maximum level to emit.
  */
 void nelva_log_init(nelva_log_level_t level);
 
 /**
- * @brief Set the current log level.
- * 
- * This is thread-safe and atomic. Messages with a level lower 
- * than this value will be suppressed.
- * 
- * @param level The new log level.
+ * @brief Set the current log level (thread-safe).
  */
 void nelva_log_set_level(nelva_log_level_t level);
 
 /**
  * @brief Get the current log level.
- * 
- * @return The current log level.
  */
 nelva_log_level_t nelva_log_get_level(void);
 
 /**
- * @brief Core logging function (do not call directly).
- * 
- * Use the @ref NELVA_LOG, @ref NELVA_LOG_INFO, etc. macros instead.
- * 
- * @param level The severity of the message.
- * @param file  The source file (usually __FILE__).
- * @param line  The line number (usually __LINE__).
- * @param fmt   Printf-style format string.
- * @param ...   Variadic arguments.
+ * @brief Emit a log message. Use macros below instead of calling directly.
+ * @param level Severity.
+ * @param file  Source file (__FILE__).
+ * @param line  Source line (__LINE__).
+ * @param fmt   printf-style format.
+ * @param ...   Variadic args.
  */
-void nelva_log_write(nelva_log_level_t level, const char *file, int line, const char *fmt, ...);
+void nelva_log_write(nelva_log_level_t level,
+                     const char *file, int line,
+                     const char *fmt, ...)
+    __attribute__((format(printf, 4, 5)));
 
 /** @brief Log at TRACE level. */
 #define NELVA_LOG_TRACE(...) nelva_log_write(NELVA_LOG_TRACE, __FILE__, __LINE__, __VA_ARGS__)

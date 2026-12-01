@@ -5,11 +5,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-/**
- * @file time.c
- * @brief Implementation of monotonic clock wrappers.
- */
-
 #include "nelva/core/time.h"
 
 #include <time.h>
@@ -27,15 +22,26 @@ u64 nelva_time_now_ms(void)
     return nelva_time_now_us() / 1000ULL;
 }
 
-void nelva_time_sleep_ms(u32 ms)
+void nelva_time_sleep_us(u64 us)
 {
     struct timespec req;
-    req.tv_sec  = ms / 1000;
-    req.tv_nsec = (ms % 1000) * 1000000L;
+    req.tv_sec  = (time_t)(us / 1000000ULL);
+    req.tv_nsec = (long)((us % 1000000ULL) * 1000ULL);
 
     struct timespec rem;
-    /* Handle EINTR: if interrupted by a signal, sleep for the remainder */
     while (nanosleep(&req, &rem) == -1 && errno == EINTR) {
         req = rem;
+    }
+}
+
+void nelva_time_sleep_ms(u32 ms)
+{
+    nelva_time_sleep_us((u64)ms * 1000ULL);
+}
+
+void nelva_time_spin_until(u64 target_us)
+{
+    while (nelva_time_now_us() < target_us) {
+        __builtin_ia32_pause();
     }
 }

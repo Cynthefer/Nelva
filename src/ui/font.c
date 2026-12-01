@@ -1,3 +1,10 @@
+/*
+ * Nelva - lightweight digital audio workstation
+ * Copyright (c) 2026 Ntando Khanyile <cynthefer@gmail.com>
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
 #include "nelva/ui/font.h"
 
 const u8 nelva_font8x16[95][16] = {

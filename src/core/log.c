@@ -5,25 +5,12 @@
  * SPDX-License-Identifier: MIT
  */
 
-/**
- * @file log.c
- * @brief Implementation of the logging system.
- * 
- * Uses C11 atomics for the log level to allow thread-safe runtime changes.
- */
-
 #include "nelva/core/log.h"
 
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 
-/**
- * @brief Global atomic log level.
- * 
- * Stored as `int` instead of the enum type to prevent C compiler 
- * warnings regarding signedness when comparing with `atomic_load`.
- */
 static atomic_int g_log_level = NELVA_LOG_INFO;
 
 void nelva_log_init(nelva_log_level_t level)
@@ -41,17 +28,14 @@ nelva_log_level_t nelva_log_get_level(void)
     return (nelva_log_level_t)atomic_load(&g_log_level);
 }
 
-void nelva_log_write(nelva_log_level_t level, const char *file, int line, const char *fmt, ...)
+void nelva_log_write(nelva_log_level_t level,
+                     const char *file, int line,
+                     const char *fmt, ...)
 {
-    /* Fast path: drop if level is too low. 
-     * Cast to int to prevent -Wsign-compare warnings. */
-    int current_level = atomic_load(&g_log_level);
-    if ((int)level < current_level || level == NELVA_LOG_NONE) {
-        return;
-    }
+    int current = atomic_load_explicit(&g_log_level, memory_order_relaxed);
+    if ((int)level < current || level == NELVA_LOG_NONE) return;
 
-    /* Map level to a fixed-width prefix */
-    const char *prefix = "TRACE";
+    const char *prefix;
     switch (level) {
         case NELVA_LOG_TRACE: prefix = "TRACE"; break;
         case NELVA_LOG_DEBUG: prefix = "DEBUG"; break;
@@ -61,23 +45,16 @@ void nelva_log_write(nelva_log_level_t level, const char *file, int line, const 
         default:              prefix = "UNKWN"; break;
     }
 
-    /* Strip directories from file path to keep output clean */
-    const char *basename = file;
-    const char *p = file;
-    while (*p) {
-        if (*p == '/' || *p == '\\') {
-            basename = p + 1;
-        }
-        p++;
+    /* Strip directory from path */
+    const char *base = file;
+    for (const char *p = file; *p; p++) {
+        if (*p == '/' || *p == '\\') base = p + 1;
     }
 
-    /* Output to stderr with file and line info */
-    fprintf(stderr, "[%s] %s:%d: ", prefix, basename, line);
-
+    fprintf(stderr, "[%s] %s:%d: ", prefix, base, line);
     va_list args;
     va_start(args, fmt);
     vfprintf(stderr, fmt, args);
     va_end(args);
-
-    fprintf(stderr, "\n");
+    fputc('\n', stderr);
 }

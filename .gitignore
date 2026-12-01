@@ -72,3 +72,4 @@ packaging/arch/src/
 packaging/arch/*.pkg.tar.*
 *.deb
 *.rpm
+.wav

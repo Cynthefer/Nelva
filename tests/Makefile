@@ -1,30 +1,29 @@
-# Nelva - tests Makefile
+# Nelva - tests
 # Copyright (c) 2026 Ntando Khanyile <cynthefer@gmail.com>
 # SPDX-License-Identifier: MIT
 
 include ../config.mk
 
-TEST_BIN_DIR := $(CURDIR)/build
-TESTS        := $(wildcard test_*.c)
-TEST_BINS    := $(patsubst %.c,$(TEST_BIN_DIR)/%,$(TESTS))
+TEST_DIR  := $(CURDIR)/build
+TESTS     := $(wildcard test_*.c)
+TEST_BINS := $(patsubst %.c,$(TEST_DIR)/%,$(TESTS))
 
-# Include the core source files required by tests
-CORE_SRCS    := ../src/core/result.c ../src/core/memory.c ../src/core/log.c ../src/core/time.c
-CORE_SRCS    := ../src/core/result.c ../src/core/memory.c ../src/core/log.c ../src/core/time.c
-AUDIO_SRCS   := ../src/audio/ring.c
-ALL_SRCS     := $(CORE_SRCS) $(AUDIO_SRCS)
+CORE_SRCS := ../src/core/result.c ../src/core/log.c ../src/core/time.c ../src/core/arena.c ../src/core/mem.c
+AUDIO_SRCS := ../src/audio/ring.c
+DSP_SRCS := ../src/dsp/gain.c
+ASM_SRCS := ../build/obj/asm/x86_64/gain_avx2.o ../build/obj/asm/x86_64/gain_sse42.o
 
-$(TEST_BIN_DIR)/%: %.c $(ALL_SRCS)
-	@mkdir -p $(TEST_BIN_DIR)
-	$(CC) $(CFLAGS) -I../$(INC_DIR) -I../$(GEN_DIR) $^ -o $@ $(LIBS)
+$(TEST_DIR)/%: %.c $(CORE_SRCS) $(AUDIO_SRCS) $(DSP_SRCS) $(ASM_SRCS)
+	$(CC) $(CFLAGS) -I../include -I../build/gen $^ -o $@ $(LIBS)
+
 .PHONY: all clean
 
 all: $(TEST_BINS)
 	@set -e; for t in $(TEST_BINS); do echo "  [RUN] $$t"; $$t; done
 
-$(TEST_BIN_DIR)/%: %.c $(CORE_SRCS)
-	@mkdir -p $(TEST_BIN_DIR)
-	$(CC) $(CFLAGS) -I../$(INC_DIR) -I../$(GEN_DIR) $^ -o $@ $(LIBS)
+$(TEST_DIR)/%: %.c $(CORE_SRCS) ../build/gen/nelva_version.h
+	@mkdir -p $(TEST_DIR)
+	$(CC) $(CFLAGS) -I../include -I../build/gen $^ -o $@ $(LIBS)
 
 clean:
-	rm -rf $(TEST_BIN_DIR)
+	rm -rf $(TEST_DIR)

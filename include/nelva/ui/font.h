@@ -8,9 +8,6 @@
 /**
  * @file font.h
  * @brief Embedded 8x16 bitmap font.
- *
- * Covers printable ASCII 0x20 to 0x7E. Each glyph is 16 bytes;
- * each byte represents one row of 8 pixels, MSB left.
  */
 
 #ifndef NELVA_UI_FONT_H

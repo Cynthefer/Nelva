@@ -8,24 +8,23 @@
 #ifndef NELVA_DSP_GAIN_H
 #define NELVA_DSP_GAIN_H
 
-#include "nelva/core/types.h"
+#include "nelva/core/types.h"   /* f32, nelva_size_t */
 
-/** @brief Function pointer type for the gain kernel. */
 typedef void (*nelva_gain_fn)(f32 *buffer, nelva_size_t frames, f32 gain);
 
-/** @brief C reference implementation. */
+/* Scalar reference implementation. */
 void nelva_gain_c(f32 *buffer, nelva_size_t frames, f32 gain);
 
-/** @brief AVX2 optimized implementation. */
+/*
+ * SIMD kernels. Declared weak so this file links even when the real
+ * AVX2 / SSE4.2 implementations are not yet present. Replace the
+ * definitions (in gain_avx2.c / gain_sse42.c) and remove the weak
+ * fallbacks in gain.c when they exist.
+ */
 void nelva_gain_avx2(f32 *buffer, nelva_size_t frames, f32 gain);
-
-/** @brief SSE4.2 optimized implementation. */
 void nelva_gain_sse42(f32 *buffer, nelva_size_t frames, f32 gain);
 
-/** 
- * @brief Get the best gain kernel for the current CPU.
- * Uses CPUID dispatch to select AVX2, SSE4.2, or C fallback.
- */
+/* Returns the best kernel for the current CPU (cached). */
 nelva_gain_fn nelva_gain_get_kernel(void);
 
 #endif /* NELVA_DSP_GAIN_H */

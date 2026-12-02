@@ -70,6 +70,14 @@ typedef double   f64;
  */
 typedef size_t   nelva_size_t;
 
+/**
+ * @brief Audio sample frame index.
+ * 
+ * Deliberately 64-bit even on 32-bit systems to prevent overflow during
+ * long recording sessions (48kHz * 24h > 2^32).
+ */
+typedef uint64_t nelva_frame_t; 
+
 /* ==========================================================================
  * COMPILER ABSTRACTION MACROS (REAL-TIME SAFETY)
  * ========================================================================== */

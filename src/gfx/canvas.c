@@ -6,12 +6,15 @@ void nelva_canvas_init(nelva_canvas_t *c, u32 *pixels, u32 width, u32 height) {
     c->pixels = pixels;
     c->width  = width;
     c->height = height;
-    c->stride = width; /* pixels per row */
+    c->stride = width; 
 }
 
 void nelva_canvas_clear(nelva_canvas_t *c, u32 color) {
-    for (u32 i = 0; i < c->width * c->height; i++) {
-        c->pixels[i] = color;
+    for (u32 y = 0; y < c->height; y++) {
+        u32 *row = c->pixels + (y * c->stride);
+        for (u32 x = 0; x < c->width; x++) {
+            row[x] = color;
+        }
     }
 }
 
@@ -22,8 +25,9 @@ void nelva_canvas_fill_rect(nelva_canvas_t *c, i32 x, i32 y, i32 w, i32 h, u32 c
     i32 y1 = (y + h) > (i32)c->height ? (i32)c->height : (y + h);
 
     for (i32 j = y0; j < y1; j++) {
+        u32 *row = c->pixels + (j * c->stride);
         for (i32 i = x0; i < x1; i++) {
-            c->pixels[j * (i32)c->stride + i] = color;
+            row[i] = color;
         }
     }
 }

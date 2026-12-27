@@ -6,6 +6,8 @@ NELVA_BIN = "nelva"
 NELVA_DATA_DIR = "/var/lib/nelva"
 NELVA_GROUP = "nelva"
 NELVA_SERVICE_PATH = "/etc/systemd/system/nelva.service"
+NELVA_MAN_SRC = "man/nelva.1"
+NELVA_MAN_DEST = "/usr/local/share/man/man1/nelva.1"
 
 # ---------- build ----------
 
@@ -86,22 +88,32 @@ systemctl daemon-reload
 '''
 
 [tasks.install-man]
-description = "Install the nelva.1 man page"
+description = "Install the nelva.1 man page from man/"
 script_runner = "@shell"
 script = '''
-install -o root -g root -m 0644 nelva.1 /usr/local/share/man/man1/nelva.1
-mandb -q 2>/dev/null || true
+if [ -f "${NELVA_MAN_SRC}" ]; then
+    install -d -o root -g root -m 0755 /usr/local/share/man/man1
+    install -o root -g root -m 0644 "${NELVA_MAN_SRC}" "${NELVA_MAN_DEST}"
+    mandb -q 2>/dev/null || true
+else
+    echo "warning: ${NELVA_MAN_SRC} not found, skipping man page" >&2
+fi
 '''
 
 [tasks.install]
-description = "Install nelva binary, man page, group/dir, systemd unit (run as root)"
+description = "Install nelva binary, man page, systemd unit, group, and data dir (run as root)"
 dependencies = ["release", "create-group", "create-datadir", "install-service-file", "install-man"]
 script_runner = "@shell"
 script = '''
 install -o root -g root -m 0755 target/release/nelva /usr/local/bin/nelva
 echo
-echo "Installed. Enable and start the service with:"
+echo "Installed /usr/local/bin/nelva"
+echo
+echo "Enable and start the service with:"
 echo "  sudo systemctl enable --now nelva"
+echo
+echo "To let a user read reports:"
+echo "  sudo usermod -aG ${NELVA_GROUP} <user>"
 '''
 
 [tasks.uninstall]
@@ -110,10 +122,31 @@ script_runner = "@shell"
 script = '''
 systemctl disable --now nelva || true
 rm -f /usr/local/bin/nelva
-rm -f /usr/local/share/man/man1/nelva.1
+rm -f ${NELVA_MAN_DEST}
 mandb -q 2>/dev/null || true
-rm -f /etc/systemd/system/nelva.service
+rm -f ${NELVA_SERVICE_PATH}
 systemctl daemon-reload || true
-read -r -p "Also delete /var/lib/nelva (all history)? [y/N] " ans
-case "$ans" in [yY]*) rm -rf /var/lib/nelva ;; esac
+read -r -p "Also delete ${NELVA_DATA_DIR} (all history)? [y/N] " ans
+case "$ans" in [yY]*) rm -rf ${NELVA_DATA_DIR} ;; esac
+'''
+
+# ---------- packaging ----------
+
+[tasks.dist]
+description = "Produce a release tarball"
+dependencies = ["release"]
+script_runner = "@shell"
+script = '''
+VERSION=$(cargo metadata --no-deps --format-version 1 | grep -oP '"version":"\\K[^"]+' | head -1)
+STAGE="dist/nelva-${VERSION}"
+rm -rf "${STAGE}"
+mkdir -p "${STAGE}"
+cp target/release/nelva "${STAGE}/"
+cp nelva.service LICENSE README.md SECURITY.md "${STAGE}/"
+if [ -f "${NELVA_MAN_SRC}" ]; then
+    mkdir -p "${STAGE}/man"
+    cp "${NELVA_MAN_SRC}" "${STAGE}/man/"
+fi
+tar -C dist -czf "dist/nelva-${VERSION}.tar.gz" "nelva-${VERSION}"
+echo "wrote dist/nelva-${VERSION}.tar.gz"
 '''

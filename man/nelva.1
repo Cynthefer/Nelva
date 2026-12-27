@@ -1,0 +1,139 @@
+.TH NELVA 1 "December 28, 2026" "nelva 0.0.1" "User Commands"
+.SH NAME
+nelva \- system-wide bandwidth monitoring service
+.SH SYNOPSIS
+.B nelva
+.I COMMAND
+.SH DESCRIPTION
+.B nelva
+is a background service that monitors network interface counters on Linux and
+records daily bandwidth usage in a SQLite database.
+It reads cumulative byte counters from
+.I /sys/class/net/*/statistics/
+for all non-loopback interfaces, computes the byte delta and instantaneous rate
+on each poll interval, and upserts the result into today's row in the database.
+Because the kernel counters are host-wide, traffic from all accounts and processes
+on the machine is accounted for.
+.SH COMMANDS
+.TP
+.B run
+Run the monitor in the foreground. This is the command invoked by the systemd
+unit. It must be executed as root (euid 0) and refuses to start otherwise.
+.TP
+.B report
+Open the SQLite database in read-only mode and print a usage report.
+Displays today, the last 7 days, the current ISO week, the current calendar month,
+and the current calendar year, followed by a per-date breakdown of the most recent
+30 days. Each row shows peak bandwidth, total data used, total downloaded, and
+total uploaded.
+Requires read access to the database (members of the
+.B nelva
+group).
+.TP
+.B path
+Print the filesystem paths used by nelva: the data directory, the SQLite database
+file, and the configuration file.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Print a short help message and exit.
+.TP
+.BR \-V ", " \-\-version
+Print the version number and exit.
+.SH FILES
+.TP
+.I /var/lib/nelva/
+Data directory. Owned by
+.BR root:nelva ,
+mode 0750. Can be overridden with the
+.B NELVA_DATA_DIR
+environment variable.
+.TP
+.I /var/lib/nelva/nelva.db
+SQLite database in WAL mode. Owned by
+.BR root:nelva ,
+mode 0640.
+Contains one row per calendar day in the
+.B daily_usage
+table.
+.TP
+.I /var/lib/nelva/config.json
+JSON configuration file. Owned by
+.BR root:nelva ,
+mode 0640.
+.TP
+.I /etc/systemd/system/nelva.service
+Systemd unit file installed by
+.BR "cargo make install" .
+.TP
+.I /usr/local/bin/nelva
+Installed binary.
+.SH ENVIRONMENT
+.TP
+.B NELVA_DATA_DIR
+Override the default data directory
+.RI ( /var/lib/nelva ).
+Useful for testing or for running nelva outside of the systemd unit.
+.SH EXAMPLES
+.TP
+.B sudo systemctl enable \-\-now nelva
+Enable and start the nelva service.
+.TP
+.B journalctl \-u nelva \-f
+Follow the service logs.
+.TP
+.B nelva report
+Print the current usage report (requires membership in the
+.B nelva
+group).
+.TP
+.B nelva path
+Show where the database and configuration are stored.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+An error occurred (database not initialized, permission denied, invalid
+configuration, etc.).
+.SH SECURITY
+The service runs as root and uses no Linux capabilities. The systemd unit
+enables
+.BR ProtectSystem=strict ,
+.BR NoNewPrivileges=true ,
+.BR PrivateTmp=true ,
+.BR ProtectHome=true ,
+and sets
+.B CapabilityBoundingSet=
+(empty).
+See
+.I SECURITY.md
+in the source repository for the full threat model, what nelva protects
+against, and what it does not.
+.SH LIMITATIONS
+.TP
+.B Linux only
+Uses
+.IR /sys/class/net ,
+systemd, and Unix file permissions.
+.TP
+.B Host-wide totals only
+Kernel interface counters cannot attribute traffic to individual users or
+processes.
+.TP
+.B Approximate peaks
+Peak bandwidth is the maximum average rate over a single poll window, not a
+true instantaneous peak.
+.TP
+.B Passive measurement
+Nelva does not probe the link; it cannot detect ISP-side shaping or throttling.
+.SH SEE ALSO
+.BR systemd (1),
+.BR systemctl (1),
+.BR journalctl (1),
+.BR sqlite3 (1)
+.SH AUTHOR
+Written by Ntando Khanyile.
+.SH COPYRIGHT
+MIT License. Copyright (c) 2025\-2026 Ntando Khanyile.

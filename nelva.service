@@ -1,0 +1,42 @@
+[Unit]
+Description=Nelva Bandwidth Monitor (system-wide)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/nelva run
+Restart=on-failure
+RestartSec=5
+
+# Root runs the service; the `nelva` group can read the DB via `nelva report`.
+User=root
+Group=nelva
+
+StateDirectory=nelva
+StateDirectoryMode=0750
+Environment=NELVA_DATA_DIR=/var/lib/nelva
+
+# Hardening — the service needs no Linux capabilities at all:
+# /sys/class/net counters are world-readable and /var/lib/nelva is root-owned.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/nelva
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

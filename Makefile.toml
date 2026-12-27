@@ -1,0 +1,119 @@
+[config]
+default_to_workspace = false
+
+[env]
+NELVA_BIN = "nelva"
+NELVA_DATA_DIR = "/var/lib/nelva"
+NELVA_GROUP = "nelva"
+NELVA_SERVICE_PATH = "/etc/systemd/system/nelva.service"
+
+# ---------- build ----------
+
+[tasks.build]
+description = "Debug build"
+command = "cargo"
+args = ["build"]
+
+[tasks.release]
+description = "Release build"
+command = "cargo"
+args = ["build", "--release"]
+
+# ---------- quality ----------
+
+[tasks.fmt]
+description = "Format code"
+command = "cargo"
+args = ["fmt", "--all"]
+
+[tasks.fmt-check]
+command = "cargo"
+args = ["fmt", "--all", "--", "--check"]
+
+[tasks.clippy]
+description = "Run clippy with warnings as errors"
+command = "cargo"
+args = ["clippy", "--all-targets", "--", "-D", "warnings"]
+
+[tasks.test]
+description = "Run tests"
+command = "cargo"
+args = ["test", "--all"]
+
+[tasks.audit]
+description = "Audit dependencies for known vulnerabilities"
+install_crate = { crate_name = "cargo-audit", binary = "cargo-audit", test_arg = "--help" }
+command = "cargo"
+args = ["audit"]
+
+[tasks.deny]
+description = "Check licenses, bans, advisories"
+install_crate = { crate_name = "cargo-deny", binary = "cargo-deny", test_arg = "--help" }
+command = "cargo"
+args = ["deny", "check"]
+
+[tasks.ci]
+description = "Full CI pipeline"
+dependencies = ["fmt-check", "clippy", "test", "deny"]
+
+# ---------- install (requires root) ----------
+
+[tasks.create-group]
+description = "Create the nelva system group if missing"
+script_runner = "@shell"
+script = '''
+if ! getent group ${NELVA_GROUP} >/dev/null; then
+    groupadd --system ${NELVA_GROUP}
+    echo "created group ${NELVA_GROUP}"
+else
+    echo "group ${NELVA_GROUP} already exists"
+fi
+'''
+
+[tasks.create-datadir]
+description = "Create /var/lib/nelva owned root:nelva, mode 0750"
+script_runner = "@shell"
+script = '''
+install -d -o root -g ${NELVA_GROUP} -m 0750 ${NELVA_DATA_DIR}
+'''
+
+[tasks.install-service-file]
+description = "Install systemd unit into /etc/systemd/system"
+script_runner = "@shell"
+script = '''
+install -o root -g root -m 0644 nelva.service ${NELVA_SERVICE_PATH}
+systemctl daemon-reload
+'''
+
+[tasks.install-man]
+description = "Install the nelva.1 man page"
+script_runner = "@shell"
+script = '''
+install -o root -g root -m 0644 nelva.1 /usr/local/share/man/man1/nelva.1
+mandb -q 2>/dev/null || true
+'''
+
+[tasks.install]
+description = "Install nelva binary, man page, group/dir, systemd unit (run as root)"
+dependencies = ["release", "create-group", "create-datadir", "install-service-file", "install-man"]
+script_runner = "@shell"
+script = '''
+install -o root -g root -m 0755 target/release/nelva /usr/local/bin/nelva
+echo
+echo "Installed. Enable and start the service with:"
+echo "  sudo systemctl enable --now nelva"
+'''
+
+[tasks.uninstall]
+description = "Remove binary, man page, service file, and data dir (run as root)"
+script_runner = "@shell"
+script = '''
+systemctl disable --now nelva || true
+rm -f /usr/local/bin/nelva
+rm -f /usr/local/share/man/man1/nelva.1
+mandb -q 2>/dev/null || true
+rm -f /etc/systemd/system/nelva.service
+systemctl daemon-reload || true
+read -r -p "Also delete /var/lib/nelva (all history)? [y/N] " ans
+case "$ans" in [yY]*) rm -rf /var/lib/nelva ;; esac
+'''

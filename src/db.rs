@@ -1,26 +1,42 @@
+//! SQLite persistence layer for Nelva.
+
 use anyhow::Result;
-use chrono::{Duration, Local, NaiveDate};
+use jiff::civil::Date;
+use jiff::{Span, ZonedDateTime};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::fs::symlink_metadata;
+use std::path::PathBuf;
 use std::time::Duration as StdDuration;
 
 use crate::config;
 
+/// A single daily usage bucket returned from SQLite.
 #[derive(Debug, Clone)]
 pub struct DayRow {
-    pub date: NaiveDate,
+    pub date: Date,
     pub rx_bytes: u64,
     pub tx_bytes: u64,
     pub peak_rx_bps: u64,
     pub peak_tx_bps: u64,
+    pub peak_rx_at: Option<String>,
+    pub peak_tx_at: Option<String>,
 }
 
 impl DayRow {
     pub fn used(&self) -> u64 {
         self.rx_bytes.saturating_add(self.tx_bytes)
     }
+
     pub fn peak_bps(&self) -> u64 {
         self.peak_rx_bps.max(self.peak_tx_bps)
+    }
+
+    pub fn peak_bps_at(&self) -> Option<&str> {
+        if self.peak_rx_bps >= self.peak_tx_bps {
+            self.peak_rx_at.as_deref()
+        } else {
+            self.peak_tx_at.as_deref()
+        }
     }
 }
 
@@ -31,14 +47,17 @@ fn get_u64(r: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<u64> {
 
 fn row_from_sql(r: &rusqlite::Row<'_>) -> rusqlite::Result<DayRow> {
     let date_s: String = r.get(0)?;
-    let date = NaiveDate::parse_from_str(&date_s, "%Y-%m-%d")
-        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let date = date_s.parse::<Date>().map_err(|e| {
+        rusqlite::Error::ToSqlConversionFailure(Box::new(e))
+    })?;
     Ok(DayRow {
         date,
         rx_bytes: get_u64(r, 1)?,
         tx_bytes: get_u64(r, 2)?,
         peak_rx_bps: get_u64(r, 3)?,
         peak_tx_bps: get_u64(r, 4)?,
+        peak_rx_at: r.get(5)?,
+        peak_tx_at: r.get(6)?,
     })
 }
 
@@ -48,17 +67,15 @@ pub struct Db {
 }
 
 impl Db {
-    /// Writer — used by `nelva run` as root.
     pub fn open_writer() -> Result<Self> {
         Self::open(config::db_path(), true)
     }
 
-    /// Reader — used by `nelva report` from any `nelva` group member.
     pub fn open_reader() -> Result<Self> {
         Self::open(config::db_path(), false)
     }
 
-    fn open(path: std::path::PathBuf, writable: bool) -> Result<Self> {
+    fn open(path: PathBuf, writable: bool) -> Result<Self> {
         if let Ok(md) = symlink_metadata(&path) {
             if md.file_type().is_symlink() {
                 anyhow::bail!("refusing to open symlinked database: {}", path.display());
@@ -93,15 +110,44 @@ impl Db {
         self.conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS daily_usage (
-                date        TEXT PRIMARY KEY NOT NULL,   -- YYYY-MM-DD (local)
+                date        TEXT PRIMARY KEY NOT NULL,
                 rx_bytes    INTEGER NOT NULL DEFAULT 0,
                 tx_bytes    INTEGER NOT NULL DEFAULT 0,
                 peak_rx_bps INTEGER NOT NULL DEFAULT 0,
-                peak_tx_bps INTEGER NOT NULL DEFAULT 0
+                peak_tx_bps INTEGER NOT NULL DEFAULT 0,
+                peak_rx_at  TEXT,
+                peak_tx_at  TEXT
             );
             "#,
         )?;
+
+        if !self.has_column("daily_usage", "peak_rx_at")? {
+            self.conn.execute(
+                "ALTER TABLE daily_usage ADD COLUMN peak_rx_at TEXT",
+                [],
+            )?;
+        }
+        if !self.has_column("daily_usage", "peak_tx_at")? {
+            self.conn.execute(
+                "ALTER TABLE daily_usage ADD COLUMN peak_tx_at TEXT",
+                [],
+            )?;
+        }
         Ok(())
+    }
+
+    fn has_column(&self, table: &str, column: &str) -> Result<bool> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!("PRAGMA table_info({table})"))?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(1)?;
+            if name == column {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn integrity_check(&self) -> Result<()> {
@@ -116,23 +162,35 @@ impl Db {
 
     pub fn add_sample(
         &self,
-        date: NaiveDate,
+        date: Date,
         rx_delta: u64,
         tx_delta: u64,
         rx_bps: u64,
         tx_bps: u64,
+        sample_at: &str,
     ) -> Result<()> {
         if !self.writable {
             anyhow::bail!("db handle is read-only");
         }
-        let date_s = date.format("%Y-%m-%d").to_string();
+        let date_s = date.strftime("%Y-%m-%d").to_string();
         self.conn.execute(
             r#"
-            INSERT INTO daily_usage (date, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps)
-            VALUES (?1, ?2, ?3, ?4, ?5)
+            INSERT INTO daily_usage
+                (date, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps, peak_rx_at, peak_tx_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
             ON CONFLICT(date) DO UPDATE SET
                 rx_bytes    = rx_bytes    + excluded.rx_bytes,
                 tx_bytes    = tx_bytes    + excluded.tx_bytes,
+                peak_rx_at  = CASE
+                                WHEN excluded.peak_rx_bps > peak_rx_bps
+                                THEN excluded.peak_rx_at
+                                ELSE peak_rx_at
+                              END,
+                peak_tx_at  = CASE
+                                WHEN excluded.peak_tx_bps > peak_tx_bps
+                                THEN excluded.peak_tx_at
+                                ELSE peak_tx_at
+                              END,
                 peak_rx_bps = MAX(peak_rx_bps, excluded.peak_rx_bps),
                 peak_tx_bps = MAX(peak_tx_bps, excluded.peak_tx_bps)
             "#,
@@ -142,6 +200,8 @@ impl Db {
                 tx_delta as i64,
                 rx_bps as i64,
                 tx_bps as i64,
+                sample_at,
+                sample_at,
             ],
         )?;
         Ok(())
@@ -151,24 +211,49 @@ impl Db {
         if !self.writable {
             return Ok(());
         }
-        let cutoff = (Local::now().date_naive() - Duration::days(retain_days as i64))
-            .format("%Y-%m-%d")
-            .to_string();
+        let today = ZonedDateTime::now().date();
+        let cutoff_date = today
+            .checked_sub(Span::new().days(retain_days as i64))
+            .map_err(|e| anyhow::anyhow!("date underflow while pruning: {e}"))?;
+        let cutoff = cutoff_date.strftime("%Y-%m-%d").to_string();
         self.conn
             .execute("DELETE FROM daily_usage WHERE date < ?1", params![cutoff])?;
         Ok(())
     }
 
-    pub fn sum_range(&self, from: NaiveDate, to: NaiveDate) -> Result<DayRow> {
-        let from_s = from.format("%Y-%m-%d").to_string();
-        let to_s = to.format("%Y-%m-%d").to_string();
+    pub fn sum_range(&self, from: Date, to: Date) -> Result<DayRow> {
+        let from_s = from.strftime("%Y-%m-%d").to_string();
+        let to_s = to.strftime("%Y-%m-%d").to_string();
+
         let row = self.conn.query_row(
             r#"
-            SELECT COALESCE(SUM(rx_bytes), 0),
-                   COALESCE(SUM(tx_bytes), 0),
-                   COALESCE(MAX(peak_rx_bps), 0),
-                   COALESCE(MAX(peak_tx_bps), 0)
-            FROM daily_usage WHERE date BETWEEN ?1 AND ?2
+            SELECT
+                COALESCE(SUM(rx_bytes), 0),
+                COALESCE(SUM(tx_bytes), 0),
+                COALESCE(MAX(peak_rx_bps), 0),
+                COALESCE(MAX(peak_tx_bps), 0),
+                (
+                    SELECT peak_rx_at FROM daily_usage
+                    WHERE date BETWEEN ?1 AND ?2
+                      AND peak_rx_bps = (
+                          SELECT MAX(peak_rx_bps) FROM daily_usage
+                          WHERE date BETWEEN ?1 AND ?2
+                      )
+                    ORDER BY peak_rx_bps DESC
+                    LIMIT 1
+                ),
+                (
+                    SELECT peak_tx_at FROM daily_usage
+                    WHERE date BETWEEN ?1 AND ?2
+                      AND peak_tx_bps = (
+                          SELECT MAX(peak_tx_bps) FROM daily_usage
+                          WHERE date BETWEEN ?1 AND ?2
+                      )
+                    ORDER BY peak_tx_bps DESC
+                    LIMIT 1
+                )
+            FROM daily_usage
+            WHERE date BETWEEN ?1 AND ?2
             "#,
             params![from_s, to_s],
             |r| {
@@ -178,18 +263,37 @@ impl Db {
                     tx_bytes: get_u64(r, 1)?,
                     peak_rx_bps: get_u64(r, 2)?,
                     peak_tx_bps: get_u64(r, 3)?,
+                    peak_rx_at: r.get(4)?,
+                    peak_tx_at: r.get(5)?,
                 })
             },
         )?;
         Ok(row)
     }
 
+    pub fn list_days_range(&self, from: Date, to: Date) -> Result<Vec<DayRow>> {
+        let from_s = from.strftime("%Y-%m-%d").to_string();
+        let to_s = to.strftime("%Y-%m-%d").to_string();
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT date, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps, peak_rx_at, peak_tx_at
+            FROM daily_usage
+            WHERE date BETWEEN ?1 AND ?2
+            ORDER BY date DESC
+            "#,
+        )?;
+        let rows = stmt
+            .query_map(params![from_s, to_s], row_from_sql)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn list_days(&self, limit: Option<u32>) -> Result<Vec<DayRow>> {
         let sql = if limit.is_some() {
-            "SELECT date, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps \
+            "SELECT date, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps, peak_rx_at, peak_tx_at \
              FROM daily_usage ORDER BY date DESC LIMIT ?1"
         } else {
-            "SELECT date, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps \
+            "SELECT date, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps, peak_rx_at, peak_tx_at \
              FROM daily_usage ORDER BY date DESC"
         };
         let mut stmt = self.conn.prepare(sql)?;
@@ -201,6 +305,20 @@ impl Db {
                 .collect::<Result<Vec<_>, _>>()?
         };
         Ok(rows)
+    }
+
+    pub fn earliest_date(&self) -> Result<Option<Date>> {
+        let s: Option<String> = self
+            .conn
+            .query_row("SELECT MIN(date) FROM daily_usage", [], |r| r.get(0))
+            .optional()?
+            .flatten();
+        match s {
+            Some(s) => Ok(Some(s.parse::<Date>().map_err(|e| {
+                anyhow::anyhow!("invalid date in db: {e}")
+            })?)),
+            None => Ok(None),
+        }
     }
 
     pub fn is_initialized(&self) -> Result<bool> {

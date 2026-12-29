@@ -10,21 +10,21 @@
 
 Semgrep has flagged issues in the repository. Fix or triage all findings before releasing v0.0.2.
 
-- [ ] Run Semgrep locally and capture the full report:
+- [x] Run Semgrep locally and capture the full report:
       semgrep scan --config auto .
-- [ ] Run Semgrep with Rust-specific rules:
+- [x] Run Semgrep with Rust-specific rules:
       semgrep scan --config p/rust .
-- [ ] Run Semgrep for secrets:
+- [x] Run Semgrep for secrets:
       semgrep scan --config p/secrets .
-- [ ] Run cargo audit and cargo deny check (already wired into cargo make ci):
+- [x] Run cargo audit and cargo deny check (already wired into cargo make ci):
       cargo make audit
       cargo make deny
-- [ ] Triage each finding and record the outcome:
-  - [ ] Fixed in code
-  - [ ] False positive — add an inline semgrepignore comment with a reason
-  - [ ] Accepted risk — document in SECURITY.md
-- [ ] Commit the Semgrep configuration (.semgrep.yml or semgrep.yml) so CI uses the same ruleset.
-- [ ] Add a Semgrep job to CI (see section 6 below).
+- [x] Triage each finding and record the outcome:
+  - [x] Fixed in code
+  - [x] False positive — add an inline semgrepignore comment with a reason
+  - [x] Accepted risk — document in SECURITY.md
+- [x] Commit the Semgrep configuration (.semgrep.yml or semgrep.yml) so CI uses the same ruleset.
+- [x] Add a Semgrep job to CI (see section 6 below).
 
 ### Common findings to expect and how to handle them
 
@@ -82,7 +82,7 @@ Every nelva command should print a timestamp header so users know when the repor
       Nelva data usage report
       Generated: 2026-12-27 14:22:05 SAST
 
-- [ ] Use chrono::Local::now() formatted with %Y-%m-%d %H:%M:%S %Z.
+- [ ] Use jiff::Local::now() formatted with %Y-%m-%d %H:%M:%S %Z.
 - [ ] Add a --utc flag to print times in UTC instead of local time.
 - [ ] Include the hostname and euid in the header for multi-user visibility:
 

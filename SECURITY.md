@@ -45,7 +45,7 @@ explicitly does not.
 - The Linux kernel and its network stack.
 - The root account and systemd.
 - The filesystem under /var/lib/nelva.
-- The system clock (chrono::Local::now()).
+- The system clock (jiff::Local::now()).
 
 ### Assumed untrusted
 
@@ -145,7 +145,7 @@ band.
 
 ### 3. A changed system clock
 
-chrono::Local::now() is trusted. An attacker who can set the system clock
+jiff::Local::now() is trusted. An attacker who can set the system clock
 can write to any date in daily_usage. There is no monotonicity check.
 
 ### 4. On-path network manipulation

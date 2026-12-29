@@ -1,18 +1,49 @@
-use anyhow::Result;
-use chrono::Local;
+//! Background monitoring service loop.
+
+use anyhow::{Context, Result};
+use jiff::ZonedDateTime;
 use log::{info, warn};
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
 
 use crate::{config, db::Db, monitor};
 
+fn effective_uid() -> Result<u32> {
+    let status = std::fs::read_to_string("/proc/self/status")
+        .context("reading /proc/self/status")?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            let mut it = rest.split_whitespace();
+            let _real = it.next();
+            if let Some(eff) = it.next() {
+                return eff
+                    .parse::<u32>()
+                    .context("parsing effective uid from /proc/self/status");
+            }
+        }
+    }
+    anyhow::bail!("Uid line missing from /proc/self/status");
+}
+
 pub async fn run() -> Result<()> {
     let cfg = config::load()?;
     cfg.validate()?;
 
-    let euid = unsafe { libc::geteuid() };
-    info!("nelva starting as uid {euid} (poll {}s, retain {}d)",
-          cfg.poll_interval_secs, cfg.retain_days);
+    let euid = effective_uid()?;
+    if euid != 0 {
+        anyhow::bail!(
+            "nelva run must be executed as root (euid={euid}); \
+             use the systemd service or sudo nelva run"
+        );
+    }
+
+    let started_at = ZonedDateTime::now()
+        .strftime("%Y-%m-%d %H:%M:%S %Z")
+        .to_string();
+    info!(
+        "nelva starting at {started_at} as uid {euid} (poll {}s, retain {}d)",
+        cfg.poll_interval_secs, cfg.retain_days
+    );
 
     let db = Db::open_writer()?;
 
@@ -35,8 +66,14 @@ pub async fn run() -> Result<()> {
                 if rx > 0 || tx > 0 {
                     let rx_bps = (rx as f64 / elapsed) as u64;
                     let tx_bps = (tx as f64 / elapsed) as u64;
-                    let today = Local::now().date_naive();
-                    if let Err(e) = db.add_sample(today, rx, tx, rx_bps, tx_bps) {
+
+                    let now = ZonedDateTime::now();
+                    let sample_at = now.strftime("%Y-%m-%dT%H:%M:%S").to_string();
+                    let today = now.date();
+
+                    if let Err(e) =
+                        db.add_sample(today, rx, tx, rx_bps, tx_bps, &sample_at)
+                    {
                         warn!("db write failed: {e:#}");
                     }
                 }

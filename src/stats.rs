@@ -1,30 +1,112 @@
+//! Report building and formatting for Nelva.
+
 use anyhow::Result;
-use chrono::{Datelike, Duration, Local, NaiveDate};
+use jiff::civil::{Date, Weekday};
+use jiff::{Span, ZonedDateTime};
+use serde::Serialize;
 
 use crate::db::{DayRow, Db};
 
-fn week_bounds(now: NaiveDate) -> (NaiveDate, NaiveDate) {
-    let from_monday = now.weekday().num_days_from_monday() as i64;
-    let start = now - Duration::days(from_monday);
-    (start, start + Duration::days(6))
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PeriodSummary {
+    pub period: String,
+    pub peak_bps: u64,
+    pub peak_at: Option<String>,
+    pub total_used: u64,
+    pub downloaded: u64,
+    pub uploaded: u64,
 }
 
-fn month_bounds(now: NaiveDate) -> (NaiveDate, NaiveDate) {
-    let start = NaiveDate::from_ymd_opt(now.year(), now.month(), 1).unwrap();
-    let (ny, nm) = if now.month() == 12 {
-        (now.year() + 1, 1)
+impl PeriodSummary {
+    fn from_row(period: &str, row: &DayRow) -> Self {
+        Self {
+            period: period.to_string(),
+            peak_bps: row.peak_bps(),
+            peak_at: row.peak_bps_at().map(|s| s.to_string()),
+            total_used: row.used(),
+            downloaded: row.rx_bytes,
+            uploaded: row.tx_bytes,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DaySummary {
+    pub date: String,
+    pub peak_bps: u64,
+    pub peak_at: Option<String>,
+    pub total_used: u64,
+    pub downloaded: u64,
+    pub uploaded: u64,
+}
+
+impl From<&DayRow> for DaySummary {
+    fn from(row: &DayRow) -> Self {
+        Self {
+            date: row.date.strftime("%Y-%m-%d").to_string(),
+            peak_bps: row.peak_bps(),
+            peak_at: row.peak_bps_at().map(|s| s.to_string()),
+            total_used: row.used(),
+            downloaded: row.rx_bytes,
+            uploaded: row.tx_bytes,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReportData {
+    pub generated_at: String,
+    pub generated_at_utc: String,
+    pub utc_mode: bool,
+    pub range: Option<(String, String)>,
+    pub periods: Vec<PeriodSummary>,
+    pub days: Vec<DaySummary>,
+}
+
+fn current_date(utc: bool) -> Date {
+    if utc {
+        ZonedDateTime::now()
+            .with_time_zone(jiff::tz::TimeZone::UTC)
+            .date()
     } else {
-        (now.year(), now.month() + 1)
-    };
-    let next = NaiveDate::from_ymd_opt(ny, nm, 1).unwrap();
-    (start, next - Duration::days(1))
+        ZonedDateTime::now().date()
+    }
 }
 
-fn year_bounds(now: NaiveDate) -> (NaiveDate, NaiveDate) {
-    (
-        NaiveDate::from_ymd_opt(now.year(), 1, 1).unwrap(),
-        NaiveDate::from_ymd_opt(now.year(), 12, 31).unwrap(),
-    )
+fn week_bounds(now: Date) -> (Date, Date) {
+    let from_monday = match now.weekday() {
+        Weekday::Monday => 0,
+        Weekday::Tuesday => 1,
+        Weekday::Wednesday => 2,
+        Weekday::Thursday => 3,
+        Weekday::Friday => 4,
+        Weekday::Saturday => 5,
+        Weekday::Sunday => 6,
+    };
+    let start = now
+        .checked_sub(Span::new().days(from_monday))
+        .expect("valid week start");
+    let end = start
+        .checked_add(Span::new().days(6))
+        .expect("valid week end");
+    (start, end)
+}
+
+fn month_bounds(now: Date) -> (Date, Date) {
+    let start = Date::new(now.year(), now.month(), 1).expect("valid month start");
+    let next = start
+        .checked_add(Span::new().months(1))
+        .expect("valid next month");
+    let end = next
+        .checked_sub(Span::new().days(1))
+        .expect("valid month end");
+    (start, end)
+}
+
+fn year_bounds(now: Date) -> (Date, Date) {
+    let start = Date::new(now.year(), 1, 1).expect("valid year start");
+    let end = Date::new(now.year(), 12, 31).expect("valid year end");
+    (start, end)
 }
 
 pub fn human_bytes(bytes: u64) -> String {
@@ -36,7 +118,7 @@ pub fn human_bytes(bytes: u64) -> String {
         i += 1;
     }
     if i == 0 {
-        format!("{} {}", bytes, UNITS[0])
+        format!("{} B", bytes)
     } else {
         format!("{:.2} {}", v, UNITS[i])
     }
@@ -46,57 +128,194 @@ pub fn human_rate(bps: u64) -> String {
     format!("{}/s", human_bytes(bps))
 }
 
+fn format_peak(summary: &PeriodSummary) -> String {
+    match &summary.peak_at {
+        Some(at) => {
+            let at_short = at.replace('T', " ");
+            format!("{} at {}", human_rate(summary.peak_bps), at_short)
+        }
+        None => human_rate(summary.peak_bps),
+    }
+}
+
 fn print_header() {
     println!(
-        "{:<14}  {:>14}  {:>14}  {:>14}  {:>14}",
-        "Period", "Peak BW", "Total Used", "Downloaded", "Uploaded"
+        "{:<14} {:>24} {:>12} {:>12} {:>12}",
+        "Period", "Peak BW", "Used", "Down", "Up"
     );
-    println!("{}", "-".repeat(84));
+    println!("{}", "-".repeat(78));
 }
 
-fn print_row(label: &str, row: &DayRow) {
+fn print_summary(s: &PeriodSummary) {
     println!(
-        "{:<14}  {:>14}  {:>14}  {:>14}  {:>14}",
-        label,
-        human_rate(row.peak_bps()),
-        human_bytes(row.used()),
-        human_bytes(row.rx_bytes),
-        human_bytes(row.tx_bytes),
+        "{:<14} {:>24} {:>12} {:>12} {:>12}",
+        s.period,
+        format_peak(s),
+        human_bytes(s.total_used),
+        human_bytes(s.downloaded),
+        human_bytes(s.uploaded),
     );
 }
 
-pub fn print_report() -> Result<()> {
-    let db = Db::open_reader()?;
-    if !db.is_initialized()? {
-        anyhow::bail!("nelva database not initialized — has the service run?");
+pub fn build_report(
+    db: &Db,
+    date: Option<Date>,
+    from: Option<Date>,
+    to: Option<Date>,
+    utc: bool,
+) -> Result<ReportData> {
+    let now = current_date(utc);
+
+    let generated_at = if utc {
+        ZonedDateTime::now()
+            .with_time_zone(jiff::tz::TimeZone::UTC)
+            .strftime("%Y-%m-%d %H:%M:%S UTC")
+            .to_string()
+    } else {
+        ZonedDateTime::now()
+            .strftime("%Y-%m-%d %H:%M:%S %Z")
+            .to_string()
+    };
+    let generated_at_utc = ZonedDateTime::now()
+        .with_time_zone(jiff::tz::TimeZone::UTC)
+        .strftime("%Y-%m-%d %H:%M:%S UTC")
+        .to_string();
+
+    if let Some(d) = date {
+        let row = db.sum_range(d, d)?;
+        let days = vec![DaySummary::from(&row)];
+        let periods = vec![PeriodSummary::from_row(
+            &d.strftime("%Y-%m-%d").to_string(),
+            &row,
+        )];
+        return Ok(ReportData {
+            generated_at,
+            generated_at_utc,
+            utc_mode: utc,
+            range: Some((
+                d.strftime("%Y-%m-%d").to_string(),
+                d.strftime("%Y-%m-%d").to_string(),
+            )),
+            periods,
+            days,
+        });
     }
 
-    let now = Local::now().date_naive();
+    if from.is_some() || to.is_some() {
+        let start = match from {
+            Some(d) => d,
+            None => db.earliest_date()?.unwrap_or(now),
+        };
+        let end = to.unwrap_or(now);
+        if start > end {
+            anyhow::bail!("--from ({}) is after --to ({})", start, end);
+        }
+        let row = db.sum_range(start, end)?;
+        let days = db
+            .list_days_range(start, end)?
+            .iter()
+            .map(DaySummary::from)
+            .collect();
+        let label = format!(
+            "{}..{}",
+            start.strftime("%Y-%m-%d"),
+            end.strftime("%Y-%m-%d")
+        );
+        let periods = vec![PeriodSummary::from_row(&label, &row)];
+        return Ok(ReportData {
+            generated_at,
+            generated_at_utc,
+            utc_mode: utc,
+            range: Some((
+                start.strftime("%Y-%m-%d").to_string(),
+                end.strftime("%Y-%m-%d").to_string(),
+            )),
+            periods,
+            days,
+        });
+    }
+
     let (w0, w1) = week_bounds(now);
     let (m0, m1) = month_bounds(now);
     let (y0, y1) = year_bounds(now);
 
-    let today = db.sum_range(now, now)?;
-    let last7 = db.sum_range(now - Duration::days(6), now)?;
-    let week = db.sum_range(w0, w1)?;
-    let month = db.sum_range(m0, m1)?;
-    let year = db.sum_range(y0, y1)?;
+    let today_row = db.sum_range(now, now)?;
+    let last7_row = db.sum_range(
+        now.checked_sub(Span::new().days(6)).unwrap(),
+        now,
+    )?;
+    let week_row = db.sum_range(w0, w1)?;
+    let month_row = db.sum_range(m0, m1)?;
+    let year_row = db.sum_range(y0, y1)?;
+
+    let periods = vec![
+        PeriodSummary::from_row("Today", &today_row),
+        PeriodSummary::from_row("Last 7 days", &last7_row),
+        PeriodSummary::from_row("This week", &week_row),
+        PeriodSummary::from_row("This month", &month_row),
+        PeriodSummary::from_row("This year", &year_row),
+    ];
+
+    let days = db
+        .list_days(Some(30))?
+        .iter()
+        .map(DaySummary::from)
+        .collect();
+
+    Ok(ReportData {
+        generated_at,
+        generated_at_utc,
+        utc_mode: utc,
+        range: None,
+        periods,
+        days,
+    })
+}
+
+pub fn print_report(
+    date: Option<Date>,
+    from: Option<Date>,
+    to: Option<Date>,
+    utc: bool,
+    json: bool,
+) -> Result<()> {
+    let db = Db::open_reader()?;
+    if !db.is_initialized()? {
+        anyhow::bail!("nelva database not initialized - has the service run?");
+    }
+
+    let data = build_report(&db, date, from, to, utc)?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&data)?);
+        return Ok(());
+    }
 
     println!("Nelva data usage report");
-    println!("{}", "=".repeat(84));
+    println!("Generated: {}", data.generated_at);
+    if let Some((start, end)) = &data.range {
+        println!("Range: {} to {}", start, end);
+    }
+    println!("{}", "=".repeat(78));
     print_header();
-    print_row("Today", &today);
-    print_row("Last 7 days", &last7);
-    print_row("This week", &week);
-    print_row("This month", &month);
-    print_row("This year", &year);
-    println!("{}", "=".repeat(84));
+    for p in &data.periods {
+        print_summary(p);
+    }
+    println!("{}", "=".repeat(78));
     println!();
 
     println!("Per-date breakdown (most recent 30 days)");
     print_header();
-    for d in db.list_days(Some(30))? {
-        print_row(&d.date.format("%Y-%m-%d").to_string(), &d);
+    for d in &data.days {
+        let s = PeriodSummary {
+            period: d.date.clone(),
+            peak_bps: d.peak_bps,
+            peak_at: d.peak_at.clone(),
+            total_used: d.total_used,
+            downloaded: d.downloaded,
+            uploaded: d.uploaded,
+        };
+        print_summary(&s);
     }
     Ok(())
 }

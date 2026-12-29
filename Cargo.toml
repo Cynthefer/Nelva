@@ -5,19 +5,18 @@ edition = "2021"
 authors = ["Ntando Khanyile"]
 license = "MIT"
 description = "A system-wide bandwidth monitoring service backed by SQLite"
-repository = "https://github.com/ntandokhanyile/nelva"
+repository = "https://github.com/cynthefer/nelva"
 
 [dependencies]
-rusqlite   = { version = "0.31", features = ["bundled"] }
+rusqlite   = { version = "0.44.0", features = ["bundled", "fallible_uint"] }
 serde      = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-chrono     = { version = "0.4", features = ["serde"] }
+jiff       = "1.0"
 clap       = { version = "4.4", features = ["derive"] }
 anyhow     = "1.0"
 log        = "0.4"
 env_logger = "0.11"
 tokio      = { version = "1.36", features = ["rt-multi-thread", "macros", "time"] }
-libc       = "0.2"
 
 [profile.release]
 opt-level = 3

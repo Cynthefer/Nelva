@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@1.89
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-make
+        run: cargo install cargo-make
+
+      - name: Install cargo-audit and cargo-deny
+        run: cargo install cargo-audit cargo-deny
+
+      - name: Run cargo-make CI
+        run: cargo make ci
+
+      - name: Audit dependencies
+        run: cargo make audit
+
+      - name: Build release
+        run: cargo make release
+
+  semgrep:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Semgrep
+        run: pip install semgrep
+
+      - name: Run Semgrep
+        run: >
+          semgrep scan
+          --config .semgrep.yml
+          --config p/rust
+          --config p/secrets
+          --error
+          .

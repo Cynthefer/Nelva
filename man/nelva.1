@@ -1,9 +1,10 @@
-.TH NELVA 1 "December 28, 2026" "nelva 0.0.1" "User Commands"
+.TH NELVA 1 "December 29, 2026" "nelva 0.0.2" "User Commands"
 .SH NAME
 nelva \- system-wide bandwidth monitoring service
 .SH SYNOPSIS
 .B nelva
 .I COMMAND
+.RI [ OPTIONS ]
 .SH DESCRIPTION
 .B nelva
 is a background service that monitors network interface counters on Linux and
@@ -14,26 +15,136 @@ for all non-loopback interfaces, computes the byte delta and instantaneous rate
 on each poll interval, and upserts the result into today's row in the database.
 Because the kernel counters are host-wide, traffic from all accounts and processes
 on the machine is accounted for.
+.PP
+Each daily row records:
+.BR peak\ bandwidth
+(and the time the peak occurred),
+.BR total\ data\ used ,
+.BR total\ downloads ,
+and
+.BR total\ uploads .
 .SH COMMANDS
 .TP
 .B run
 Run the monitor in the foreground. This is the command invoked by the systemd
 unit. It must be executed as root (euid 0) and refuses to start otherwise.
+Logs a startup header with hostname, effective UID, and timestamp.
 .TP
 .B report
 Open the SQLite database in read-only mode and print a usage report.
-Displays today, the last 7 days, the current ISO week, the current calendar month,
-and the current calendar year, followed by a per-date breakdown of the most recent
-30 days. Each row shows peak bandwidth, total data used, total downloaded, and
-total uploaded.
-Requires read access to the database (members of the
+By default displays Today, Last 7 days, This week, This month, and This year,
+followed by a per-date breakdown of the most recent 30 days.
+Each row shows Peak BW (with the time of day the peak occurred), Used, Download,
+and Upload.
+Supports date and range filters, JSON and CSV output, interface filtering, and
+top-N filtering. Requires read access to the database (members of the
 .B nelva
 group).
 .TP
 .B path
-Print the filesystem paths used by nelva: the data directory, the SQLite database
-file, and the configuration file.
-.SH OPTIONS
+Print the data directory, SQLite database file, and configuration file locations.
+Prints the host, user, and timestamp header.
+.TP
+.B status
+Print service status and database summary: database path and size, last sample
+timestamp, list of recorded interfaces, and earliest recorded date.
+.TP
+.B export
+Export daily history as CSV. Accepts
+.BR \-\-from ,
+.BR \-\-to ,
+and
+.BR \-\-out .
+Writes to stdout if
+.B \-\-out
+is omitted.
+.TP
+.B prune
+Delete rows older than
+.I N
+days from both
+.I daily_usage
+and
+.IR interface_usage .
+Requires root.
+.TP
+.B version
+Print version number, git commit hash, and build date.
+.TP
+.B completions
+Generate shell completions for
+.BR bash ,
+.BR zsh ,
+or
+.BR fish .
+.SH REPORT OPTIONS
+.TP
+.BR \-\-date " " \fIYYYY-MM-DD\fR
+Report a single date. Cannot be combined with
+.B \-\-from
+or
+.BR \-\-to .
+Future dates are rejected.
+.TP
+.BR \-\-from " " \fIYYYY-MM-DD\fR
+Start of a date range. Alias:
+.BR \-\-since .
+Future dates are rejected.
+.TP
+.BR \-\-to " " \fIYYYY-MM-DD\fR
+End of a date range. Defaults to today if
+.B \-\-from
+is set.
+Future dates are rejected.
+.TP
+.B \-\-since " " \fIYYYY-MM-DD\fR
+Alias for
+.BR \-\-from .
+.TP
+.B \-\-utc
+Display generated and peak timestamps in UTC instead of local time.
+.TP
+.B \-\-json
+Output the report as JSON instead of a human-readable table.
+.TP
+.B \-\-csv
+Output the report as CSV instead of a human-readable table.
+.TP
+.B \-\-total-only
+Hide the per-date breakdown table and show only the period summary.
+.TP
+.BR \-\-top " " \fIN\fR
+Show the
+.I N
+highest-usage days in the per-date breakdown, sorted by total bytes used.
+.TP
+.BR \-\-iface " " \fIINTERFACE\fR
+Filter the report to a single interface (for example
+.BR eth0 ).
+Uses the
+.I interface_usage
+table.
+.SH EXPORT OPTIONS
+.TP
+.BR \-\-from " " \fIYYYY-MM-DD\fR
+Start date of the export range. Alias:
+.BR \-\-since .
+Defaults to the earliest recorded date.
+.TP
+.BR \-\-to " " \fIYYYY-MM-DD\fR
+End date of the export range. Defaults to today.
+.TP
+.BR \-\-out " " \fIPATH\fR
+Write CSV to
+.IR PATH .
+If omitted, prints CSV to stdout.
+.SH PRUNE OPTIONS
+.TP
+.BR \-\-days " " \fIN\fR
+Delete rows whose date is older than
+.I N
+days before today.
+.SH GENERAL OPTIONS
 .TP
 .BR \-h ", " \-\-help
 Print a short help message and exit.
@@ -53,9 +164,10 @@ environment variable.
 SQLite database in WAL mode. Owned by
 .BR root:nelva ,
 mode 0640.
-Contains one row per calendar day in the
+Contains two tables:
 .B daily_usage
-table.
+and
+.BR interface_usage .
 .TP
 .I /var/lib/nelva/config.json
 JSON configuration file. Owned by
@@ -68,6 +180,28 @@ Systemd unit file installed by
 .TP
 .I /usr/local/bin/nelva
 Installed binary.
+.TP
+.I /usr/local/share/man/man1/nelva.1
+This manual page.
+.SH DATABASE SCHEMA
+.TP
+.B daily_usage
+One row per calendar day (local time):
+.BR date ,
+.BR rx_bytes ,
+.BR tx_bytes ,
+.BR peak_rx_bps ,
+.BR peak_tx_bps ,
+.BR peak_rx_at ,
+.BR peak_tx_at .
+.TP
+.B interface_usage
+One row per day per interface, with the same columns plus
+.BR iface .
+Primary key is
+.BR (date, iface) .
+.PP
+Existing v0.0.1 databases are migrated automatically on the first service start.
 .SH ENVIRONMENT
 .TP
 .B NELVA_DATA_DIR
@@ -83,12 +217,42 @@ Enable and start the nelva service.
 Follow the service logs.
 .TP
 .B nelva report
-Print the current usage report (requires membership in the
+Print the default usage report (requires membership in the
 .B nelva
 group).
 .TP
-.B nelva path
-Show where the database and configuration are stored.
+.B nelva report \-\-date 2026\-12\-29
+Print the report for a single date.
+.TP
+.B nelva report \-\-from 2026\-12\-20 \-\-to 2026\-12\-29
+Print the report for a date range.
+.TP
+.B nelva report \-\-since 2026\-12\-25
+Print the report from that date up to today.
+.TP
+.B nelva report \-\-date 2026\-12\-29 \-\-json
+Print the report for a single date as JSON.
+.TP
+.B nelva report \-\-top 10
+Show the top 10 highest-usage days.
+.TP
+.B nelva report \-\-iface eth0
+Filter the report to a single interface.
+.TP
+.B nelva export \-\-from 2026\-12\-01 \-\-to 2026\-12\-29 \-\-out history.csv
+Export daily history as CSV.
+.TP
+.B nelva status
+Show database summary and last sample timestamp.
+.TP
+.B sudo nelva prune \-\-days 30
+Delete rows older than 30 days (requires root).
+.TP
+.B nelva version
+Print detailed version information.
+.TP
+.B nelva completions bash
+Generate bash completions.
 .SH EXIT STATUS
 .TP
 .B 0
@@ -96,7 +260,7 @@ Success.
 .TP
 .B 1
 An error occurred (database not initialized, permission denied, invalid
-configuration, etc.).
+configuration, invalid date, --from after --to, etc.).
 .SH SECURITY
 The service runs as root and uses no Linux capabilities. The systemd unit
 enables
@@ -107,6 +271,10 @@ enables
 and sets
 .B CapabilityBoundingSet=
 (empty).
+All SQL uses parameter binding; nelva contains no
+.B unsafe
+blocks.
+.PP
 See
 .I SECURITY.md
 in the source repository for the full threat model, what nelva protects
@@ -116,7 +284,8 @@ against, and what it does not.
 .B Linux only
 Uses
 .IR /sys/class/net ,
-systemd, and Unix file permissions.
+systemd, and Unix file permissions. Cross-platform support is deferred to
+v1.0.0.
 .TP
 .B Host-wide totals only
 Kernel interface counters cannot attribute traffic to individual users or
@@ -124,10 +293,16 @@ processes.
 .TP
 .B Approximate peaks
 Peak bandwidth is the maximum average rate over a single poll window, not a
-true instantaneous peak.
+true instantaneous peak. Timestamps mark the end of the poll window.
 .TP
 .B Passive measurement
 Nelva does not probe the link; it cannot detect ISP-side shaping or throttling.
+.TP
+.B Local time
+Dates and peak timestamps use the local timezone at the moment of recording.
+Use
+.B \-\-utc
+to display times in UTC.
 .SH SEE ALSO
 .BR systemd (1),
 .BR systemctl (1),
@@ -135,5 +310,6 @@ Nelva does not probe the link; it cannot detect ISP-side shaping or throttling.
 .BR sqlite3 (1)
 .SH AUTHOR
 Written by Ntando Khanyile.
+Project home: https://github.com/Cynthefer/Nelva
 .SH COPYRIGHT
 MIT License. Copyright (c) 2025\-2026 Ntando Khanyile.

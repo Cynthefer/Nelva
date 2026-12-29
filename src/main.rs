@@ -29,24 +29,28 @@ enum Commands {
     Run,
     /// Print the usage report (read-only).
     Report {
-        /// Single date (YYYY-MM-DD). Cannot be combined with --from/--to.
+        /// Single date (YYYY-MM-DD).
         #[arg(long, conflicts_with_all = ["from", "to"])]
         date: Option<String>,
         /// Start of a date range (YYYY-MM-DD).
         #[arg(long)]
         from: Option<String>,
-        /// End of a date range (YYYY-MM-DD). Defaults to today if --from is set.
+        /// End of a date range (YYYY-MM-DD).
         #[arg(long)]
         to: Option<String>,
-        /// Show generated and peak timestamps in UTC instead of local time.
+        /// Show generated and peak timestamps in UTC.
         #[arg(long)]
         utc: bool,
-        /// Output the report as JSON instead of a human-readable table.
+        /// Output the report as JSON.
         #[arg(long)]
         json: bool,
     },
     /// Show where the database and config live.
-    Path,
+    Path {
+        /// Show the timestamp in UTC.
+        #[arg(long)]
+        utc: bool,
+    },
 }
 
 fn parse_date(s: &str, flag: &str) -> Result<Date> {
@@ -110,20 +114,27 @@ async fn main() -> Result<()> {
             if let Some(t) = to {
                 validate_not_future(t, "to", utc)?;
             }
-
             if let (Some(f), Some(t)) = (from, to) {
                 if f > t {
-                    anyhow::bail!(
-                        "--from ({}) must not be after --to ({})",
-                        f,
-                        t
-                    );
+                    anyhow::bail!("--from ({}) must not be after --to ({})", f, t);
                 }
             }
 
             stats::print_report(date, from, to, utc, json)?;
         }
-        Commands::Path => {
+        Commands::Path { utc } => {
+            let host = service::hostname();
+            let euid = service::effective_uid().unwrap_or(0);
+            let user = if euid == 0 {
+                "root".to_string()
+            } else {
+                format!("uid:{euid}")
+            };
+            let now = service::format_now(utc);
+            println!(
+                "Host: {}  |  User: {}  |  Time: {}",
+                host, user, now
+            );
             println!("data dir: {}", config::data_dir().display());
             println!("db:       {}", config::db_path().display());
             println!("config:   {}", config::config_path().display());

@@ -6,6 +6,7 @@ use jiff::{Span, ZonedDateTime};
 use serde::Serialize;
 
 use crate::db::{DayRow, Db};
+use crate::service::{effective_uid, format_now, hostname};
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PeriodSummary {
@@ -55,6 +56,8 @@ impl From<&DayRow> for DaySummary {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ReportData {
+    pub host: String,
+    pub user: String,
     pub generated_at: String,
     pub generated_at_utc: String,
     pub utc_mode: bool,
@@ -166,21 +169,16 @@ pub fn build_report(
     utc: bool,
 ) -> Result<ReportData> {
     let now = current_date(utc);
-
-    let generated_at = if utc {
-        ZonedDateTime::now()
-            .with_time_zone(jiff::tz::TimeZone::UTC)
-            .strftime("%Y-%m-%d %H:%M:%S UTC")
-            .to_string()
+    let host = hostname();
+    let euid = effective_uid().unwrap_or(0);
+    let user = if euid == 0 {
+        "root".to_string()
     } else {
-        ZonedDateTime::now()
-            .strftime("%Y-%m-%d %H:%M:%S %Z")
-            .to_string()
+        format!("uid:{euid}")
     };
-    let generated_at_utc = ZonedDateTime::now()
-        .with_time_zone(jiff::tz::TimeZone::UTC)
-        .strftime("%Y-%m-%d %H:%M:%S UTC")
-        .to_string();
+
+    let generated_at = format_now(utc);
+    let generated_at_utc = format_now(true);
 
     if let Some(d) = date {
         let days = db.list_days_range(d, d)?;
@@ -195,6 +193,8 @@ pub fn build_report(
             )]
         };
         return Ok(ReportData {
+            host,
+            user,
             generated_at,
             generated_at_utc,
             utc_mode: utc,
@@ -231,6 +231,8 @@ pub fn build_report(
             vec![PeriodSummary::from_row(&label, &row)]
         };
         return Ok(ReportData {
+            host,
+            user,
             generated_at,
             generated_at_utc,
             utc_mode: utc,
@@ -272,6 +274,8 @@ pub fn build_report(
         .collect();
 
     Ok(ReportData {
+        host,
+        user,
         generated_at,
         generated_at_utc,
         utc_mode: utc,
@@ -302,7 +306,10 @@ pub fn print_report(
     }
 
     println!("Nelva data usage report");
-    println!("Generated: {}", data.generated_at);
+    println!(
+        "Host: {}  |  User: {}  |  Time: {}",
+        data.host, data.user, data.generated_at
+    );
     if let Some((start, end)) = &data.range {
         if start == end {
             println!("Date: {}", start);
@@ -311,7 +318,6 @@ pub fn print_report(
         }
     }
 
-    // Custom date/range with no data recorded.
     if data.range.is_some() && data.empty {
         println!();
         println!("No data recorded for this range.");

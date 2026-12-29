@@ -8,7 +8,8 @@ use tokio::time::sleep;
 
 use crate::{config, db::Db, monitor};
 
-fn effective_uid() -> Result<u32> {
+/// Read the effective UID without `unsafe` by parsing `/proc/self/status`.
+pub fn effective_uid() -> Result<u32> {
     let status = std::fs::read_to_string("/proc/self/status")
         .context("reading /proc/self/status")?;
     for line in status.lines() {
@@ -25,6 +26,27 @@ fn effective_uid() -> Result<u32> {
     anyhow::bail!("Uid line missing from /proc/self/status");
 }
 
+/// Read the hostname without external crates.
+pub fn hostname() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "unknown".to_string())
+}
+
+/// Format the current time using the exact `%Y-%m-%d %H:%M:%S %Z` pattern.
+pub fn format_now(utc: bool) -> String {
+    if utc {
+        ZonedDateTime::now()
+            .with_time_zone(jiff::tz::TimeZone::UTC)
+            .strftime("%Y-%m-%d %H:%M:%S UTC")
+            .to_string()
+    } else {
+        ZonedDateTime::now()
+            .strftime("%Y-%m-%d %H:%M:%S %Z")
+            .to_string()
+    }
+}
+
 pub async fn run() -> Result<()> {
     let cfg = config::load()?;
     cfg.validate()?;
@@ -37,11 +59,13 @@ pub async fn run() -> Result<()> {
         );
     }
 
-    let started_at = ZonedDateTime::now()
-        .strftime("%Y-%m-%d %H:%M:%S %Z")
-        .to_string();
+    let host = hostname();
+    let started_at = format_now(false);
     info!(
-        "nelva starting at {started_at} as uid {euid} (poll {}s, retain {}d)",
+        "Host: {host}  |  User: root (uid {euid})  |  Time: {started_at}"
+    );
+    info!(
+        "nelva starting (poll {}s, retain {}d)",
         cfg.poll_interval_secs, cfg.retain_days
     );
 

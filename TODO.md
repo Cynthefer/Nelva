@@ -77,18 +77,18 @@ Every nelva command should print a timestamp header so users know when the repor
 
 ### Tasks
 
-- [ ] Add a timestamp header to nelva report:
+- [x] Add a timestamp header to nelva report:
 
       Nelva data usage report
       Generated: 2026-12-27 14:22:05 SAST
 
-- [ ] Use jiff::Local::now() formatted with %Y-%m-%d %H:%M:%S %Z.
-- [ ] Add a --utc flag to print times in UTC instead of local time.
-- [ ] Include the hostname and euid in the header for multi-user visibility:
+- [x] Use jiff::Local::now() formatted with %Y-%m-%d %H:%M:%S %Z.
+- [x] Add a --utc flag to print times in UTC instead of local time.
+- [x] Include the hostname and euid in the header for multi-user visibility:
 
       Host: fedora  |  User: root  |  Time: 2026-12-27 14:22:05 SAST
 
-- [ ] Print the same timestamp on nelva path and nelva run startup log.
+- [x] Print the same timestamp on nelva path and nelva run startup log.
 
 ---
 
@@ -105,17 +105,17 @@ Currently peak_rx_bps and peak_tx_bps are stored per day with no timestamp. Add 
 
 ### Tasks
 
-- [ ] Migrate daily_usage schema to include peak_rx_at and peak_tx_at (nullable, ISO-8601 local time).
-- [ ] Migrate existing databases cleanly (the migrate() function should check PRAGMA table_info and ALTER TABLE if missing).
-- [ ] Update Db::add_sample to accept the peak timestamp and use CASE WHEN excluded.peak_rx_bps > peak_rx_bps THEN excluded.peak_rx_at ELSE peak_rx_at END so the timestamp only updates when a new peak is set.
-- [ ] Update DayRow to carry peak_rx_at: Option<String> and peak_tx_at: Option<String>.
-- [ ] Update sum_range to select the timestamp of whichever row holds the maximum peak.
-- [ ] Add a peak_bps_at() helper on DayRow that returns the timestamp of the larger peak.
-- [ ] Display the timestamp in the report beside Peak BW:
+- [x] Migrate daily_usage schema to include peak_rx_at and peak_tx_at (nullable, ISO-8601 local time).
+- [x] Migrate existing databases cleanly (the migrate() function should check PRAGMA table_info and ALTER TABLE if missing).
+- [x] Update Db::add_sample to accept the peak timestamp and use CASE WHEN excluded.peak_rx_bps > peak_rx_bps THEN excluded.peak_rx_at ELSE peak_rx_at END so the timestamp only updates when a new peak is set.
+- [x] Update DayRow to carry peak_rx_at: Option<String> and peak_tx_at: Option<String>.
+- [x] Update sum_range to select the timestamp of whichever row holds the maximum peak.
+- [x] Add a peak_bps_at() helper on DayRow that returns the timestamp of the larger peak.
+- [x] Display the timestamp in the report beside Peak BW:
 
       Peak BW: 20.48 KB/s at 2026-12-27 14:15:32
 
-- [ ] Update SECURITY.md "Known Limitations" to reflect that peaks are now timestamped (still averaged over a poll window).
+- [x] Update SECURITY.md "Known Limitations" to reflect that peaks are now timestamped (still averaged over a poll window).
 
 ---
 
@@ -125,31 +125,31 @@ These are not required for v0.0.2 but are recommended for a strong release.
 
 ### High value, low effort
 
-- [ ] --json output mode for nelva report — machine-readable, useful for dashboards and scripts:
+- [x] --json output mode for nelva report — machine-readable, useful for dashboards and scripts:
 
       nelva report --json
 
-- [ ] --csv output mode for the per-date breakdown — easy import into spreadsheets.
-- [ ] nelva status subcommand — prints service uptime, last sample time, interface list, and DB file size.
-- [ ] nelva export --from A --to B --out file.csv — export history.
-- [ ] nelva prune --days N subcommand — manual prune outside the hourly task.
-- [ ] --total-only / --no-breakdown flag for a compact single-table view on small terminals.
+- [x] --csv output mode for the per-date breakdown — easy import into spreadsheets.
+- [x] nelva status subcommand — prints service uptime, last sample time, interface list, and DB file size.
+- [x] nelva export --from A --to B --out file.csv — export history.
+- [x] nelva prune --days N subcommand — manual prune outside the hourly task.
+- [x] --total-only / --no-breakdown flag for a compact single-table view on small terminals.
 
 ### Medium value
 
-- [ ] Interface filter: --iface eth0 to report only one interface, and store per-interface rows in a new table interface_usage(date, iface, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps, peak_rx_at, peak_tx_at).
-- [ ] Add a --top N option to per-date breakdown to show the N highest-usage days.
-- [ ] Add a --since alias for --from.
-- [ ] Add shell completions (nelva completions bash|zsh|fish) using clap_complete.
-- [ ] Add a nelva version subcommand that prints version, git commit, and build date.
-- [ ] Default config file generation with inline JSON comments as a .jsonc-style template (document in README how to edit).
+- [x] Interface filter: --iface eth0 to report only one interface, and store per-interface rows in a new table interface_usage(date, iface, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps, peak_rx_at, peak_tx_at).
+- [x] Add a --top N option to per-date breakdown to show the N highest-usage days.
+- [x] Add a --since alias for --from.
+- [x] Add shell completions (nelva completions bash|zsh|fish) using clap_complete.
+- [x] Add a nelva version subcommand that prints version, git commit, and build date.
+- [x] Default config file generation with inline JSON comments as a .jsonc-style template (document in README how to edit).
 
 ### Lower value / later
 
-- [ ] Per-UID attribution via nftables counters or eBPF (documented in SECURITY.md as a non-goal for 0.0.x).
-- [ ] Alert thresholds: warn when daily usage exceeds a configured limit.
-- [ ] Web UI / metrics endpoint (prometheus exporter).
-- [ ] Cross-platform support (macOS getifaddrs, Windows GetIfTable2).
+- [~] Per-UID attribution via nftables counters or eBPF (documented in SECURITY.md as a non-goal for 0.0.x).
+- [~] Alert thresholds: warn when daily usage exceeds a configured limit.
+- [~] Web UI / metrics endpoint (prometheus exporter).
+- [~] Cross-platform support (macOS getifaddrs, Windows GetIfTable2).
 
 ---
 

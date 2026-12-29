@@ -10,7 +10,6 @@ use std::time::Duration as StdDuration;
 
 use crate::config;
 
-/// A single daily usage bucket returned from SQLite.
 #[derive(Debug, Clone)]
 pub struct DayRow {
     pub date: Date,
@@ -118,6 +117,17 @@ impl Db {
                 peak_rx_at  TEXT,
                 peak_tx_at  TEXT
             );
+            CREATE TABLE IF NOT EXISTS interface_usage (
+                date        TEXT NOT NULL,
+                iface       TEXT NOT NULL,
+                rx_bytes    INTEGER NOT NULL DEFAULT 0,
+                tx_bytes    INTEGER NOT NULL DEFAULT 0,
+                peak_rx_bps INTEGER NOT NULL DEFAULT 0,
+                peak_tx_bps INTEGER NOT NULL DEFAULT 0,
+                peak_rx_at  TEXT,
+                peak_tx_at  TEXT,
+                PRIMARY KEY (date, iface)
+            );
             "#,
         )?;
 
@@ -150,6 +160,24 @@ impl Db {
         Ok(false)
     }
 
+    fn has_peak_at(&self) -> Result<bool> {
+        Ok(self.has_column("daily_usage", "peak_rx_at")?
+            && self.has_column("daily_usage", "peak_tx_at")?)
+    }
+
+    fn has_interface_table(&self) -> Result<bool> {
+        let n: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master \
+                 WHERE type='table' AND name='interface_usage'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(n.unwrap_or(0) > 0)
+    }
+
     fn integrity_check(&self) -> Result<()> {
         let ok: String = self
             .conn
@@ -157,6 +185,55 @@ impl Db {
         if ok != "ok" {
             anyhow::bail!("database integrity check failed: {ok}");
         }
+        Ok(())
+    }
+
+    pub fn add_interface_sample(
+        &self,
+        date: Date,
+        iface: &str,
+        rx_delta: u64,
+        tx_delta: u64,
+        rx_bps: u64,
+        tx_bps: u64,
+        sample_at: &str,
+    ) -> Result<()> {
+        if !self.writable {
+            anyhow::bail!("db handle is read-only");
+        }
+        let date_s = date.strftime("%Y-%m-%d").to_string();
+        self.conn.execute(
+            r#"
+            INSERT INTO interface_usage
+                (date, iface, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps, peak_rx_at, peak_tx_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            ON CONFLICT(date, iface) DO UPDATE SET
+                rx_bytes    = rx_bytes    + excluded.rx_bytes,
+                tx_bytes    = tx_bytes    + excluded.tx_bytes,
+                peak_rx_at  = CASE
+                                WHEN excluded.peak_rx_bps > peak_rx_bps
+                                THEN excluded.peak_rx_at
+                                ELSE peak_rx_at
+                              END,
+                peak_tx_at  = CASE
+                                WHEN excluded.peak_tx_bps > peak_tx_bps
+                                THEN excluded.peak_tx_at
+                                ELSE peak_tx_at
+                              END,
+                peak_rx_bps = MAX(peak_rx_bps, excluded.peak_rx_bps),
+                peak_tx_bps = MAX(peak_tx_bps, excluded.peak_tx_bps)
+            "#,
+            params![
+                date_s,
+                iface,
+                rx_delta as i64,
+                tx_delta as i64,
+                rx_bps as i64,
+                tx_bps as i64,
+                sample_at,
+                sample_at,
+            ],
+        )?;
         Ok(())
     }
 
@@ -207,81 +284,163 @@ impl Db {
         Ok(())
     }
 
-    pub fn prune(&self, retain_days: u32) -> Result<()> {
+    pub fn prune(&self, retain_days: u32) -> Result<u64> {
         if !self.writable {
-            return Ok(());
+            anyhow::bail!("db handle is read-only");
         }
         let today = ZonedDateTime::now().date();
         let cutoff_date = today
             .checked_sub(Span::new().days(retain_days as i64))
             .map_err(|e| anyhow::anyhow!("date underflow while pruning: {e}"))?;
         let cutoff = cutoff_date.strftime("%Y-%m-%d").to_string();
-        self.conn
-            .execute("DELETE FROM daily_usage WHERE date < ?1", params![cutoff])?;
-        Ok(())
+        let n = self.conn.execute(
+            "DELETE FROM daily_usage WHERE date < ?1",
+            params![cutoff],
+        )?;
+        let _ = self.conn.execute(
+            "DELETE FROM interface_usage WHERE date < ?1",
+            params![cutoff],
+        );
+        Ok(n as u64)
     }
 
-    pub fn sum_range(&self, from: Date, to: Date) -> Result<DayRow> {
+    pub fn sum_range_iface(&self, from: Date, to: Date, iface: Option<&str>) -> Result<DayRow> {
         let from_s = from.strftime("%Y-%m-%d").to_string();
         let to_s = to.strftime("%Y-%m-%d").to_string();
 
-        let row = self.conn.query_row(
+        if let Some(iface) = iface {
+            if !self.has_interface_table()? {
+                return Ok(DayRow {
+                    date: from,
+                    rx_bytes: 0,
+                    tx_bytes: 0,
+                    peak_rx_bps: 0,
+                    peak_tx_bps: 0,
+                    peak_rx_at: None,
+                    peak_tx_at: None,
+                });
+            }
+            let row = self.conn.query_row(
+                r#"
+                SELECT
+                    COALESCE(SUM(rx_bytes), 0),
+                    COALESCE(SUM(tx_bytes), 0),
+                    COALESCE(MAX(peak_rx_bps), 0),
+                    COALESCE(MAX(peak_tx_bps), 0),
+                    (
+                        SELECT peak_rx_at FROM interface_usage
+                        WHERE iface = ?3 AND date BETWEEN ?1 AND ?2
+                          AND peak_rx_bps = (
+                              SELECT MAX(peak_rx_bps) FROM interface_usage
+                              WHERE iface = ?3 AND date BETWEEN ?1 AND ?2
+                          )
+                        ORDER BY peak_rx_bps DESC LIMIT 1
+                    ),
+                    (
+                        SELECT peak_tx_at FROM interface_usage
+                        WHERE iface = ?3 AND date BETWEEN ?1 AND ?2
+                          AND peak_tx_bps = (
+                              SELECT MAX(peak_tx_bps) FROM interface_usage
+                              WHERE iface = ?3 AND date BETWEEN ?1 AND ?2
+                          )
+                        ORDER BY peak_tx_bps DESC LIMIT 1
+                    )
+                FROM interface_usage
+                WHERE iface = ?3 AND date BETWEEN ?1 AND ?2
+                "#,
+                params![from_s, to_s, iface],
+                |r| {
+                    Ok(DayRow {
+                        date: from,
+                        rx_bytes: get_u64(r, 0)?,
+                        tx_bytes: get_u64(r, 1)?,
+                        peak_rx_bps: get_u64(r, 2)?,
+                        peak_tx_bps: get_u64(r, 3)?,
+                        peak_rx_at: r.get(4)?,
+                        peak_tx_at: r.get(5)?,
+                    })
+                },
+            )?;
+            return Ok(row);
+        }
+
+        let with_peak = self.has_peak_at()?;
+        let peak_rx_sub = if with_peak {
+            r#"
+            (
+                SELECT peak_rx_at FROM daily_usage
+                WHERE date BETWEEN ?1 AND ?2
+                  AND peak_rx_bps = (
+                      SELECT MAX(peak_rx_bps) FROM daily_usage
+                      WHERE date BETWEEN ?1 AND ?2
+                  )
+                ORDER BY peak_rx_bps DESC LIMIT 1
+            )
+            "#
+        } else {
+            "NULL"
+        };
+        let peak_tx_sub = if with_peak {
+            r#"
+            (
+                SELECT peak_tx_at FROM daily_usage
+                WHERE date BETWEEN ?1 AND ?2
+                  AND peak_tx_bps = (
+                      SELECT MAX(peak_tx_bps) FROM daily_usage
+                      WHERE date BETWEEN ?1 AND ?2
+                  )
+                ORDER BY peak_tx_bps DESC LIMIT 1
+            )
+            "#
+        } else {
+            "NULL"
+        };
+
+        let sql = format!(
             r#"
             SELECT
                 COALESCE(SUM(rx_bytes), 0),
                 COALESCE(SUM(tx_bytes), 0),
                 COALESCE(MAX(peak_rx_bps), 0),
                 COALESCE(MAX(peak_tx_bps), 0),
-                (
-                    SELECT peak_rx_at FROM daily_usage
-                    WHERE date BETWEEN ?1 AND ?2
-                      AND peak_rx_bps = (
-                          SELECT MAX(peak_rx_bps) FROM daily_usage
-                          WHERE date BETWEEN ?1 AND ?2
-                      )
-                    ORDER BY peak_rx_bps DESC
-                    LIMIT 1
-                ),
-                (
-                    SELECT peak_tx_at FROM daily_usage
-                    WHERE date BETWEEN ?1 AND ?2
-                      AND peak_tx_bps = (
-                          SELECT MAX(peak_tx_bps) FROM daily_usage
-                          WHERE date BETWEEN ?1 AND ?2
-                      )
-                    ORDER BY peak_tx_bps DESC
-                    LIMIT 1
-                )
+                {peak_rx_sub},
+                {peak_tx_sub}
             FROM daily_usage
             WHERE date BETWEEN ?1 AND ?2
-            "#,
-            params![from_s, to_s],
-            |r| {
-                Ok(DayRow {
-                    date: from,
-                    rx_bytes: get_u64(r, 0)?,
-                    tx_bytes: get_u64(r, 1)?,
-                    peak_rx_bps: get_u64(r, 2)?,
-                    peak_tx_bps: get_u64(r, 3)?,
-                    peak_rx_at: r.get(4)?,
-                    peak_tx_at: r.get(5)?,
-                })
-            },
-        )?;
+            "#
+        );
+
+        let row = self.conn.query_row(&sql, params![from_s, to_s], |r| {
+            Ok(DayRow {
+                date: from,
+                rx_bytes: get_u64(r, 0)?,
+                tx_bytes: get_u64(r, 1)?,
+                peak_rx_bps: get_u64(r, 2)?,
+                peak_tx_bps: get_u64(r, 3)?,
+                peak_rx_at: r.get(4)?,
+                peak_tx_at: r.get(5)?,
+            })
+        })?;
         Ok(row)
     }
 
     pub fn list_days_range(&self, from: Date, to: Date) -> Result<Vec<DayRow>> {
         let from_s = from.strftime("%Y-%m-%d").to_string();
         let to_s = to.strftime("%Y-%m-%d").to_string();
-        let mut stmt = self.conn.prepare(
-            r#"
-            SELECT date, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps, peak_rx_at, peak_tx_at
-            FROM daily_usage
-            WHERE date BETWEEN ?1 AND ?2
-            ORDER BY date DESC
-            "#,
-        )?;
+
+        let with_peak = self.has_peak_at()?;
+        let select_cols = if with_peak {
+            "date, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps, peak_rx_at, peak_tx_at"
+        } else {
+            "date, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps, NULL, NULL"
+        };
+
+        let sql = format!(
+            "SELECT {select_cols} FROM daily_usage \
+             WHERE date BETWEEN ?1 AND ?2 ORDER BY date DESC"
+        );
+
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt
             .query_map(params![from_s, to_s], row_from_sql)?
             .collect::<Result<Vec<_>, _>>()?;
@@ -289,14 +448,20 @@ impl Db {
     }
 
     pub fn list_days(&self, limit: Option<u32>) -> Result<Vec<DayRow>> {
-        let sql = if limit.is_some() {
-            "SELECT date, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps, peak_rx_at, peak_tx_at \
-             FROM daily_usage ORDER BY date DESC LIMIT ?1"
+        let with_peak = self.has_peak_at()?;
+        let select_cols = if with_peak {
+            "date, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps, peak_rx_at, peak_tx_at"
         } else {
-            "SELECT date, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps, peak_rx_at, peak_tx_at \
-             FROM daily_usage ORDER BY date DESC"
+            "date, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps, NULL, NULL"
         };
-        let mut stmt = self.conn.prepare(sql)?;
+
+        let sql = if limit.is_some() {
+            format!("SELECT {select_cols} FROM daily_usage ORDER BY date DESC LIMIT ?1")
+        } else {
+            format!("SELECT {select_cols} FROM daily_usage ORDER BY date DESC")
+        };
+
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = if let Some(n) = limit {
             stmt.query_map(params![n], row_from_sql)?
                 .collect::<Result<Vec<_>, _>>()?
@@ -304,6 +469,60 @@ impl Db {
             stmt.query_map([], row_from_sql)?
                 .collect::<Result<Vec<_>, _>>()?
         };
+        Ok(rows)
+    }
+
+    pub fn top_days(&self, n: u32) -> Result<Vec<DayRow>> {
+        let with_peak = self.has_peak_at()?;
+        let select_cols = if with_peak {
+            "date, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps, peak_rx_at, peak_tx_at"
+        } else {
+            "date, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps, NULL, NULL"
+        };
+        let sql = format!(
+            "SELECT {select_cols} FROM daily_usage \
+             ORDER BY (rx_bytes + tx_bytes) DESC, date DESC LIMIT ?1"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params![n], row_from_sql)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn last_sample_at(&self) -> Result<Option<String>> {
+        if !self.has_peak_at()? {
+            return Ok(None);
+        }
+        let s: Option<String> = self
+            .conn
+            .query_row(
+                r#"
+                SELECT MAX(ts) FROM (
+                    SELECT peak_rx_at AS ts FROM daily_usage
+                    UNION ALL
+                    SELECT peak_tx_at AS ts FROM daily_usage
+                )
+                WHERE ts IS NOT NULL
+                "#,
+                [],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(s)
+    }
+
+    pub fn known_interfaces(&self) -> Result<Vec<String>> {
+        if !self.has_interface_table()? {
+            return Ok(vec![]);
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT iface FROM interface_usage ORDER BY iface")?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 

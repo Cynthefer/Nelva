@@ -7,7 +7,8 @@ mod service;
 mod stats;
 
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::Shell;
 use jiff::civil::Date;
 use jiff::ZonedDateTime;
 
@@ -29,28 +30,50 @@ enum Commands {
     Run,
     /// Print the usage report (read-only).
     Report {
-        /// Single date (YYYY-MM-DD).
         #[arg(long, conflicts_with_all = ["from", "to"])]
         date: Option<String>,
-        /// Start of a date range (YYYY-MM-DD).
-        #[arg(long)]
+        #[arg(long, alias = "since")]
         from: Option<String>,
-        /// End of a date range (YYYY-MM-DD).
         #[arg(long)]
         to: Option<String>,
-        /// Show generated and peak timestamps in UTC.
         #[arg(long)]
         utc: bool,
-        /// Output the report as JSON.
         #[arg(long)]
         json: bool,
+        #[arg(long)]
+        csv: bool,
+        #[arg(long)]
+        total_only: bool,
+        #[arg(long)]
+        top: Option<u32>,
+        #[arg(long)]
+        iface: Option<String>,
     },
     /// Show where the database and config live.
     Path {
-        /// Show the timestamp in UTC.
         #[arg(long)]
         utc: bool,
     },
+    /// Show service status and database summary.
+    Status,
+    /// Export history as CSV.
+    Export {
+        #[arg(long, alias = "since")]
+        from: Option<String>,
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        out: Option<String>,
+    },
+    /// Delete rows older than N days (requires root).
+    Prune {
+        #[arg(long)]
+        days: u32,
+    },
+    /// Print detailed version information.
+    Version,
+    /// Generate shell completions.
+    Completions { shell: Shell },
 }
 
 fn parse_date(s: &str, flag: &str) -> Result<Date> {
@@ -91,6 +114,10 @@ async fn main() -> Result<()> {
             to,
             utc,
             json,
+            csv,
+            total_only,
+            top,
+            iface,
         } => {
             let date = date
                 .as_deref()
@@ -120,7 +147,7 @@ async fn main() -> Result<()> {
                 }
             }
 
-            stats::print_report(date, from, to, utc, json)?;
+            stats::print_report(date, from, to, utc, json, csv, total_only, top, iface)?;
         }
         Commands::Path { utc } => {
             let host = service::hostname();
@@ -131,13 +158,43 @@ async fn main() -> Result<()> {
                 format!("uid:{euid}")
             };
             let now = service::format_now(utc);
-            println!(
-                "Host: {}  |  User: {}  |  Time: {}",
-                host, user, now
-            );
+            println!("Host: {}  |  User: {}  |  Time: {}", host, user, now);
             println!("data dir: {}", config::data_dir().display());
             println!("db:       {}", config::db_path().display());
             println!("config:   {}", config::config_path().display());
+        }
+        Commands::Status => stats::print_status()?,
+        Commands::Export { from, to, out } => {
+            let from = from
+                .as_deref()
+                .map(|s| parse_date(s, "from"))
+                .transpose()?;
+            let to = to
+                .as_deref()
+                .map(|s| parse_date(s, "to"))
+                .transpose()?;
+            stats::export_csv(from, to, out.as_deref())?;
+        }
+        Commands::Prune { days } => {
+            let euid = service::effective_uid()?;
+            if euid != 0 {
+                anyhow::bail!("nelva prune must be run as root (euid={euid})");
+            }
+            let db = db::Db::open_writer()?;
+            let removed = db.prune(days)?;
+            println!("Pruned {} rows older than {} days", removed, days);
+        }
+        Commands::Version => {
+            let version = env!("CARGO_PKG_VERSION");
+            let commit = option_env!("NELVA_GIT_COMMIT").unwrap_or("unknown");
+            let build_date = option_env!("NELVA_BUILD_DATE").unwrap_or("unknown");
+            println!("nelva {}", version);
+            println!("commit: {}", commit);
+            println!("built: {}", build_date);
+        }
+        Commands::Completions { shell } => {
+            let mut cmd = Cli::command();
+            clap_complete::generate(shell, &mut cmd, "nelva", &mut std::io::stdout());
         }
     }
     Ok(())

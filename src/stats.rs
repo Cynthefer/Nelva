@@ -62,6 +62,7 @@ pub struct ReportData {
     pub generated_at_utc: String,
     pub utc_mode: bool,
     pub range: Option<(String, String)>,
+    pub iface: Option<String>,
     pub empty: bool,
     pub periods: Vec<PeriodSummary>,
     pub days: Vec<DaySummary>,
@@ -135,8 +136,8 @@ pub fn human_rate(bps: u64) -> String {
 fn format_peak(summary: &PeriodSummary) -> String {
     match &summary.peak_at {
         Some(at) => {
-            let at_short = at.replace('T', " ");
-            format!("{} at {}", human_rate(summary.peak_bps), at_short)
+            let time_part = at.split('T').nth(1).unwrap_or(at);
+            format!("{} at {}", human_rate(summary.peak_bps), time_part)
         }
         None => human_rate(summary.peak_bps),
     }
@@ -145,7 +146,7 @@ fn format_peak(summary: &PeriodSummary) -> String {
 fn print_header() {
     println!(
         "{:<14} {:>24} {:>12} {:>12} {:>12}",
-        "Period", "Peak BW", "Used", "Down", "Up"
+        "Period", "Peak BW", "Used", "Download", "Upload"
     );
     println!("{}", "-".repeat(78));
 }
@@ -167,6 +168,8 @@ pub fn build_report(
     from: Option<Date>,
     to: Option<Date>,
     utc: bool,
+    iface: Option<&str>,
+    top: Option<u32>,
 ) -> Result<ReportData> {
     let now = current_date(utc);
     let host = hostname();
@@ -182,7 +185,7 @@ pub fn build_report(
 
     if let Some(d) = date {
         let days = db.list_days_range(d, d)?;
-        let row = db.sum_range(d, d)?;
+        let row = db.sum_range_iface(d, d, iface)?;
         let is_empty = days.is_empty();
         let periods = if is_empty {
             vec![]
@@ -202,6 +205,7 @@ pub fn build_report(
                 d.strftime("%Y-%m-%d").to_string(),
                 d.strftime("%Y-%m-%d").to_string(),
             )),
+            iface: iface.map(|s| s.to_string()),
             empty: is_empty,
             periods,
             days: days.iter().map(DaySummary::from).collect(),
@@ -217,9 +221,13 @@ pub fn build_report(
         if start > end {
             anyhow::bail!("--from ({}) is after --to ({})", start, end);
         }
-        let days = db.list_days_range(start, end)?;
-        let row = db.sum_range(start, end)?;
+        let mut days = db.list_days_range(start, end)?;
+        let row = db.sum_range_iface(start, end, iface)?;
         let is_empty = days.is_empty();
+        if let Some(n) = top {
+            days.sort_by(|a, b| b.used().cmp(&a.used()));
+            days.truncate(n as usize);
+        }
         let label = format!(
             "{}..{}",
             start.strftime("%Y-%m-%d"),
@@ -240,6 +248,7 @@ pub fn build_report(
                 start.strftime("%Y-%m-%d").to_string(),
                 end.strftime("%Y-%m-%d").to_string(),
             )),
+            iface: iface.map(|s| s.to_string()),
             empty: is_empty,
             periods,
             days: days.iter().map(DaySummary::from).collect(),
@@ -250,14 +259,15 @@ pub fn build_report(
     let (m0, m1) = month_bounds(now);
     let (y0, y1) = year_bounds(now);
 
-    let today_row = db.sum_range(now, now)?;
-    let last7_row = db.sum_range(
+    let today_row = db.sum_range_iface(now, now, iface)?;
+    let last7_row = db.sum_range_iface(
         now.checked_sub(Span::new().days(6)).unwrap(),
         now,
+        iface,
     )?;
-    let week_row = db.sum_range(w0, w1)?;
-    let month_row = db.sum_range(m0, m1)?;
-    let year_row = db.sum_range(y0, y1)?;
+    let week_row = db.sum_range_iface(w0, w1, iface)?;
+    let month_row = db.sum_range_iface(m0, m1, iface)?;
+    let year_row = db.sum_range_iface(y0, y1, iface)?;
 
     let periods = vec![
         PeriodSummary::from_row("Today", &today_row),
@@ -267,11 +277,17 @@ pub fn build_report(
         PeriodSummary::from_row("This year", &year_row),
     ];
 
-    let days: Vec<DaySummary> = db
-        .list_days(Some(30))?
-        .iter()
-        .map(DaySummary::from)
-        .collect();
+    let days: Vec<DaySummary> = if let Some(n) = top {
+        db.top_days(n)?
+            .iter()
+            .map(DaySummary::from)
+            .collect()
+    } else {
+        db.list_days(Some(30))?
+            .iter()
+            .map(DaySummary::from)
+            .collect()
+    };
 
     Ok(ReportData {
         host,
@@ -280,10 +296,37 @@ pub fn build_report(
         generated_at_utc,
         utc_mode: utc,
         range: None,
+        iface: iface.map(|s| s.to_string()),
         empty: days.is_empty(),
         periods,
         days,
     })
+}
+
+fn print_csv(data: &ReportData) {
+    println!("period,peak_bps,peak_at,total_used,downloaded,uploaded");
+    for p in &data.periods {
+        println!(
+            "{},{},{},{},{},{}",
+            p.period,
+            p.peak_bps,
+            p.peak_at.as_deref().unwrap_or(""),
+            p.total_used,
+            p.downloaded,
+            p.uploaded,
+        );
+    }
+    for d in &data.days {
+        println!(
+            "{},{},{},{},{},{}",
+            d.date,
+            d.peak_bps,
+            d.peak_at.as_deref().unwrap_or(""),
+            d.total_used,
+            d.downloaded,
+            d.uploaded,
+        );
+    }
 }
 
 pub fn print_report(
@@ -292,16 +335,25 @@ pub fn print_report(
     to: Option<Date>,
     utc: bool,
     json: bool,
+    csv: bool,
+    total_only: bool,
+    top: Option<u32>,
+    iface: Option<String>,
 ) -> Result<()> {
     let db = Db::open_reader()?;
     if !db.is_initialized()? {
         anyhow::bail!("nelva database not initialized - has the service run?");
     }
 
-    let data = build_report(&db, date, from, to, utc)?;
+    let data = build_report(&db, date, from, to, utc, iface.as_deref(), top)?;
 
     if json {
         println!("{}", serde_json::to_string_pretty(&data)?);
+        return Ok(());
+    }
+
+    if csv {
+        print_csv(&data);
         return Ok(());
     }
 
@@ -310,6 +362,9 @@ pub fn print_report(
         "Host: {}  |  User: {}  |  Time: {}",
         data.host, data.user, data.generated_at
     );
+    if let Some(i) = &data.iface {
+        println!("Interface: {}", i);
+    }
     if let Some((start, end)) = &data.range {
         if start == end {
             println!("Date: {}", start);
@@ -330,24 +385,129 @@ pub fn print_report(
         print_summary(p);
     }
     println!("{}", "=".repeat(78));
-    println!();
 
-    println!("Per-date breakdown (most recent 30 days)");
-    if data.days.is_empty() {
-        println!("No data recorded yet.");
+    if total_only {
         return Ok(());
     }
-    print_header();
-    for d in &data.days {
-        let s = PeriodSummary {
-            period: d.date.clone(),
-            peak_bps: d.peak_bps,
-            peak_at: d.peak_at.clone(),
-            total_used: d.total_used,
-            downloaded: d.downloaded,
-            uploaded: d.uploaded,
-        };
-        print_summary(&s);
+
+    let show_breakdown = match &data.range {
+        Some((start, end)) => start != end,
+        None => true,
+    };
+
+    if show_breakdown && !data.days.is_empty() {
+        println!();
+        if data.range.is_none() && top.is_none() {
+            println!("Per-date breakdown (most recent 30 days)");
+        } else if top.is_some() {
+            println!("Per-date breakdown (top days by usage)");
+        } else {
+            println!("Per-date breakdown");
+        }
+        print_header();
+        for d in &data.days {
+            let s = PeriodSummary {
+                period: d.date.clone(),
+                peak_bps: d.peak_bps,
+                peak_at: d.peak_at.clone(),
+                total_used: d.total_used,
+                downloaded: d.downloaded,
+                uploaded: d.uploaded,
+            };
+            print_summary(&s);
+        }
+    }
+    Ok(())
+}
+
+pub fn print_status() -> Result<()> {
+    let db = Db::open_reader()?;
+    let host = hostname();
+    let euid = effective_uid().unwrap_or(0);
+    let user = if euid == 0 {
+        "root".to_string()
+    } else {
+        format!("uid:{euid}")
+    };
+    let now = format_now(false);
+
+    println!("Nelva status");
+    println!("Host: {}  |  User: {}  |  Time: {}", host, user, now);
+
+    let db_path = crate::config::db_path();
+    let db_size = std::fs::metadata(&db_path)
+        .map(|m| human_bytes(m.len()))
+        .unwrap_or_else(|_| "n/a".to_string());
+    println!("Database: {} ({})", db_path.display(), db_size);
+
+    if !db.is_initialized()? {
+        println!("State: not initialized");
+        return Ok(());
+    }
+
+    let last = db.last_sample_at()?;
+    println!(
+        "Last sample: {}",
+        last.as_deref().unwrap_or("never recorded")
+    );
+
+    let ifaces = db.known_interfaces()?;
+    if ifaces.is_empty() {
+        println!("Interfaces recorded: none");
+    } else {
+        println!("Interfaces recorded: {}", ifaces.join(", "));
+    }
+
+    let earliest = db.earliest_date()?;
+    println!(
+        "Earliest date: {}",
+        earliest
+            .map(|d| d.strftime("%Y-%m-%d").to_string())
+            .unwrap_or_else(|| "n/a".to_string())
+    );
+
+    Ok(())
+}
+
+pub fn export_csv(from: Option<Date>, to: Option<Date>, out: Option<&str>) -> Result<()> {
+    let db = Db::open_reader()?;
+    if !db.is_initialized()? {
+        anyhow::bail!("nelva database not initialized - has the service run?");
+    }
+    let now = current_date(false);
+    let start = match from {
+        Some(d) => d,
+        None => db.earliest_date()?.unwrap_or(now),
+    };
+    let end = to.unwrap_or(now);
+    if start > end {
+        anyhow::bail!("--from ({}) is after --to ({})", start, end);
+    }
+
+    let days = db.list_days_range(start, end)?;
+
+    let mut out_buf = String::new();
+    out_buf.push_str("date,peak_bps,peak_at,total_used,downloaded,uploaded\n");
+    for d in &days {
+        out_buf.push_str(&format!(
+            "{},{},{},{},{},{}\n",
+            d.date.strftime("%Y-%m-%d"),
+            d.peak_bps(),
+            d.peak_bps_at().unwrap_or(""),
+            d.used(),
+            d.rx_bytes,
+            d.tx_bytes,
+        ));
+    }
+
+    match out {
+        Some(path) => {
+            std::fs::write(path, out_buf)?;
+            println!("Wrote {} rows to {}", days.len(), path);
+        }
+        None => {
+            print!("{}", out_buf);
+        }
     }
     Ok(())
 }

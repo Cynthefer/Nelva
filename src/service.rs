@@ -8,7 +8,6 @@ use tokio::time::sleep;
 
 use crate::{config, db::Db, monitor};
 
-/// Read the effective UID without `unsafe` by parsing `/proc/self/status`.
 pub fn effective_uid() -> Result<u32> {
     let status = std::fs::read_to_string("/proc/self/status")
         .context("reading /proc/self/status")?;
@@ -26,14 +25,12 @@ pub fn effective_uid() -> Result<u32> {
     anyhow::bail!("Uid line missing from /proc/self/status");
 }
 
-/// Read the hostname without external crates.
 pub fn hostname() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "unknown".to_string())
 }
 
-/// Format the current time using the exact `%Y-%m-%d %H:%M:%S %Z` pattern.
 pub fn format_now(utc: bool) -> String {
     if utc {
         ZonedDateTime::now()
@@ -87,6 +84,7 @@ pub async fn run() -> Result<()> {
             Ok(curr) => {
                 let elapsed = prev_tick.elapsed().as_secs_f64().max(0.5);
                 let (rx, tx) = monitor::diff(&prev, &curr);
+
                 if rx > 0 || tx > 0 {
                     let rx_bps = (rx as f64 / elapsed) as u64;
                     let tx_bps = (tx as f64 / elapsed) as u64;
@@ -100,7 +98,24 @@ pub async fn run() -> Result<()> {
                     {
                         warn!("db write failed: {e:#}");
                     }
+
+                    for (iface, curr_c) in &curr {
+                        if let Some(prev_c) = prev.get(iface) {
+                            let irx = curr_c.rx_bytes.saturating_sub(prev_c.rx_bytes);
+                            let itx = curr_c.tx_bytes.saturating_sub(prev_c.tx_bytes);
+                            if irx > 0 || itx > 0 {
+                                let irx_bps = (irx as f64 / elapsed) as u64;
+                                let itx_bps = (itx as f64 / elapsed) as u64;
+                                if let Err(e) = db.add_interface_sample(
+                                    today, iface, irx, itx, irx_bps, itx_bps, &sample_at,
+                                ) {
+                                    warn!("iface write failed ({iface}): {e:#}");
+                                }
+                            }
+                        }
+                    }
                 }
+
                 prev = curr;
                 prev_tick = Instant::now();
             }

@@ -59,6 +59,7 @@ pub struct ReportData {
     pub generated_at_utc: String,
     pub utc_mode: bool,
     pub range: Option<(String, String)>,
+    pub empty: bool,
     pub periods: Vec<PeriodSummary>,
     pub days: Vec<DaySummary>,
 }
@@ -182,12 +183,17 @@ pub fn build_report(
         .to_string();
 
     if let Some(d) = date {
+        let days = db.list_days_range(d, d)?;
         let row = db.sum_range(d, d)?;
-        let days = vec![DaySummary::from(&row)];
-        let periods = vec![PeriodSummary::from_row(
-            &d.strftime("%Y-%m-%d").to_string(),
-            &row,
-        )];
+        let is_empty = days.is_empty();
+        let periods = if is_empty {
+            vec![]
+        } else {
+            vec![PeriodSummary::from_row(
+                &d.strftime("%Y-%m-%d").to_string(),
+                &row,
+            )]
+        };
         return Ok(ReportData {
             generated_at,
             generated_at_utc,
@@ -196,8 +202,9 @@ pub fn build_report(
                 d.strftime("%Y-%m-%d").to_string(),
                 d.strftime("%Y-%m-%d").to_string(),
             )),
+            empty: is_empty,
             periods,
-            days,
+            days: days.iter().map(DaySummary::from).collect(),
         });
     }
 
@@ -210,18 +217,19 @@ pub fn build_report(
         if start > end {
             anyhow::bail!("--from ({}) is after --to ({})", start, end);
         }
+        let days = db.list_days_range(start, end)?;
         let row = db.sum_range(start, end)?;
-        let days = db
-            .list_days_range(start, end)?
-            .iter()
-            .map(DaySummary::from)
-            .collect();
+        let is_empty = days.is_empty();
         let label = format!(
             "{}..{}",
             start.strftime("%Y-%m-%d"),
             end.strftime("%Y-%m-%d")
         );
-        let periods = vec![PeriodSummary::from_row(&label, &row)];
+        let periods = if is_empty {
+            vec![]
+        } else {
+            vec![PeriodSummary::from_row(&label, &row)]
+        };
         return Ok(ReportData {
             generated_at,
             generated_at_utc,
@@ -230,8 +238,9 @@ pub fn build_report(
                 start.strftime("%Y-%m-%d").to_string(),
                 end.strftime("%Y-%m-%d").to_string(),
             )),
+            empty: is_empty,
             periods,
-            days,
+            days: days.iter().map(DaySummary::from).collect(),
         });
     }
 
@@ -256,7 +265,7 @@ pub fn build_report(
         PeriodSummary::from_row("This year", &year_row),
     ];
 
-    let days = db
+    let days: Vec<DaySummary> = db
         .list_days(Some(30))?
         .iter()
         .map(DaySummary::from)
@@ -267,6 +276,7 @@ pub fn build_report(
         generated_at_utc,
         utc_mode: utc,
         range: None,
+        empty: days.is_empty(),
         periods,
         days,
     })
@@ -294,8 +304,20 @@ pub fn print_report(
     println!("Nelva data usage report");
     println!("Generated: {}", data.generated_at);
     if let Some((start, end)) = &data.range {
-        println!("Range: {} to {}", start, end);
+        if start == end {
+            println!("Date: {}", start);
+        } else {
+            println!("Range: {} to {}", start, end);
+        }
     }
+
+    // Custom date/range with no data recorded.
+    if data.range.is_some() && data.empty {
+        println!();
+        println!("No data recorded for this range.");
+        return Ok(());
+    }
+
     println!("{}", "=".repeat(78));
     print_header();
     for p in &data.periods {
@@ -305,6 +327,10 @@ pub fn print_report(
     println!();
 
     println!("Per-date breakdown (most recent 30 days)");
+    if data.days.is_empty() {
+        println!("No data recorded yet.");
+        return Ok(());
+    }
     print_header();
     for d in &data.days {
         let s = PeriodSummary {

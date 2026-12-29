@@ -9,6 +9,7 @@ mod stats;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use jiff::civil::Date;
+use jiff::ZonedDateTime;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -28,14 +29,19 @@ enum Commands {
     Run,
     /// Print the usage report (read-only).
     Report {
-        #[arg(long)]
+        /// Single date (YYYY-MM-DD). Cannot be combined with --from/--to.
+        #[arg(long, conflicts_with_all = ["from", "to"])]
         date: Option<String>,
+        /// Start of a date range (YYYY-MM-DD).
         #[arg(long)]
         from: Option<String>,
+        /// End of a date range (YYYY-MM-DD). Defaults to today if --from is set.
         #[arg(long)]
         to: Option<String>,
+        /// Show generated and peak timestamps in UTC instead of local time.
         #[arg(long)]
         utc: bool,
+        /// Output the report as JSON instead of a human-readable table.
         #[arg(long)]
         json: bool,
     },
@@ -46,6 +52,24 @@ enum Commands {
 fn parse_date(s: &str, flag: &str) -> Result<Date> {
     s.parse::<Date>()
         .map_err(|e| anyhow::anyhow!("invalid --{flag} date '{s}': {e}"))
+}
+
+fn today(utc: bool) -> Date {
+    if utc {
+        ZonedDateTime::now()
+            .with_time_zone(jiff::tz::TimeZone::UTC)
+            .date()
+    } else {
+        ZonedDateTime::now().date()
+    }
+}
+
+fn validate_not_future(d: Date, flag: &str, utc: bool) -> Result<()> {
+    let now = today(utc);
+    if d > now {
+        anyhow::bail!("--{flag} ({d}) is in the future (today is {now})");
+    }
+    Ok(())
 }
 
 #[tokio::main]
@@ -76,6 +100,27 @@ async fn main() -> Result<()> {
                 .as_deref()
                 .map(|s| parse_date(s, "to"))
                 .transpose()?;
+
+            if let Some(d) = date {
+                validate_not_future(d, "date", utc)?;
+            }
+            if let Some(f) = from {
+                validate_not_future(f, "from", utc)?;
+            }
+            if let Some(t) = to {
+                validate_not_future(t, "to", utc)?;
+            }
+
+            if let (Some(f), Some(t)) = (from, to) {
+                if f > t {
+                    anyhow::bail!(
+                        "--from ({}) must not be after --to ({})",
+                        f,
+                        t
+                    );
+                }
+            }
+
             stats::print_report(date, from, to, utc, json)?;
         }
         Commands::Path => {

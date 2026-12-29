@@ -52,13 +52,13 @@ Extend nelva report with optional flags:
 
 ### Tasks
 
-- [ ] Add --date, --from, --to to the Report subcommand in src/main.rs using clap.
-- [ ] Validate all dates strictly (format YYYY-MM-DD, reject future dates unless required).
-- [ ] Ensure --from is not greater than --to; print a clear error if so.
-- [ ] Add Db::sum_range usage for the custom range (already exists, no new SQL needed).
-- [ ] Add Db::list_days_range(from, to) to list rows in a range for the breakdown table.
-- [ ] Handle empty results gracefully: "No data recorded for this range."
-- [ ] Ensure the default report (no flags) is unchanged.
+- [x] Add --date, --from, --to to the Report subcommand in src/main.rs using clap.
+- [x] Validate all dates strictly (format YYYY-MM-DD, reject future dates unless required).
+- [x] Ensure --from is not greater than --to; print a clear error if so.
+- [x] Add Db::sum_range usage for the custom range (already exists, no new SQL needed).
+- [x] Add Db::list_days_range(from, to) to list rows in a range for the breakdown table.
+- [x] Handle empty results gracefully: "No data recorded for this range."
+- [x] Ensure the default report (no flags) is unchanged.
 
 ### Example
 

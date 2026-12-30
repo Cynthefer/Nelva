@@ -10,26 +10,37 @@ use std::time::Duration as StdDuration;
 
 use crate::config;
 
+/// A single daily usage bucket returned from SQLite.
 #[derive(Debug, Clone)]
 pub struct DayRow {
+    /// Calendar date of the bucket (local time when recorded).
     pub date: Date,
+    /// Total bytes downloaded on that day.
     pub rx_bytes: u64,
+    /// Total bytes uploaded on that day.
     pub tx_bytes: u64,
+    /// Peak download rate observed during the day, in bytes/second.
     pub peak_rx_bps: u64,
+    /// Peak upload rate observed during the day, in bytes/second.
     pub peak_tx_bps: u64,
+    /// ISO-8601 timestamp of `peak_rx_bps`, if recorded.
     pub peak_rx_at: Option<String>,
+    /// ISO-8601 timestamp of `peak_tx_bps`, if recorded.
     pub peak_tx_at: Option<String>,
 }
 
 impl DayRow {
+    /// Total data used during the day (download plus upload).
     pub fn used(&self) -> u64 {
         self.rx_bytes.saturating_add(self.tx_bytes)
     }
 
+    /// Higher of the two peak rates, in bytes/second.
     pub fn peak_bps(&self) -> u64 {
         self.peak_rx_bps.max(self.peak_tx_bps)
     }
 
+    /// Timestamp of whichever direction had the higher peak.
     pub fn peak_bps_at(&self) -> Option<&str> {
         if self.peak_rx_bps >= self.peak_tx_bps {
             self.peak_rx_at.as_deref()
@@ -46,9 +57,9 @@ fn get_u64(r: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<u64> {
 
 fn row_from_sql(r: &rusqlite::Row<'_>) -> rusqlite::Result<DayRow> {
     let date_s: String = r.get(0)?;
-    let date = date_s.parse::<Date>().map_err(|e| {
-        rusqlite::Error::ToSqlConversionFailure(Box::new(e))
-    })?;
+    let date = date_s
+        .parse::<Date>()
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     Ok(DayRow {
         date,
         rx_bytes: get_u64(r, 1)?,
@@ -60,16 +71,19 @@ fn row_from_sql(r: &rusqlite::Row<'_>) -> rusqlite::Result<DayRow> {
     })
 }
 
+/// Handle to the Nelva SQLite database.
 pub struct Db {
     conn: Connection,
     writable: bool,
 }
 
 impl Db {
+    /// Open the database for writing, creating schema if needed.
     pub fn open_writer() -> Result<Self> {
         Self::open(config::db_path(), true)
     }
 
+    /// Open the database read-only.
     pub fn open_reader() -> Result<Self> {
         Self::open(config::db_path(), false)
     }
@@ -132,24 +146,18 @@ impl Db {
         )?;
 
         if !self.has_column("daily_usage", "peak_rx_at")? {
-            self.conn.execute(
-                "ALTER TABLE daily_usage ADD COLUMN peak_rx_at TEXT",
-                [],
-            )?;
+            self.conn
+                .execute("ALTER TABLE daily_usage ADD COLUMN peak_rx_at TEXT", [])?;
         }
         if !self.has_column("daily_usage", "peak_tx_at")? {
-            self.conn.execute(
-                "ALTER TABLE daily_usage ADD COLUMN peak_tx_at TEXT",
-                [],
-            )?;
+            self.conn
+                .execute("ALTER TABLE daily_usage ADD COLUMN peak_tx_at TEXT", [])?;
         }
         Ok(())
     }
 
     fn has_column(&self, table: &str, column: &str) -> Result<bool> {
-        let mut stmt = self
-            .conn
-            .prepare(&format!("PRAGMA table_info({table})"))?;
+        let mut stmt = self.conn.prepare(&format!("PRAGMA table_info({table})"))?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let name: String = row.get(1)?;
@@ -188,6 +196,8 @@ impl Db {
         Ok(())
     }
 
+    /// Upsert a per-interface sample into `interface_usage`.
+    #[allow(clippy::too_many_arguments)]
     pub fn add_interface_sample(
         &self,
         date: Date,
@@ -237,6 +247,7 @@ impl Db {
         Ok(())
     }
 
+    /// Upsert a host-wide sample into `daily_usage`.
     pub fn add_sample(
         &self,
         date: Date,
@@ -284,6 +295,8 @@ impl Db {
         Ok(())
     }
 
+    /// Delete rows older than `retain_days` from both tables.
+    /// Returns the number of rows removed from `daily_usage`.
     pub fn prune(&self, retain_days: u32) -> Result<u64> {
         if !self.writable {
             anyhow::bail!("db handle is read-only");
@@ -293,10 +306,9 @@ impl Db {
             .checked_sub(Span::new().days(retain_days as i64))
             .map_err(|e| anyhow::anyhow!("date underflow while pruning: {e}"))?;
         let cutoff = cutoff_date.strftime("%Y-%m-%d").to_string();
-        let n = self.conn.execute(
-            "DELETE FROM daily_usage WHERE date < ?1",
-            params![cutoff],
-        )?;
+        let n = self
+            .conn
+            .execute("DELETE FROM daily_usage WHERE date < ?1", params![cutoff])?;
         let _ = self.conn.execute(
             "DELETE FROM interface_usage WHERE date < ?1",
             params![cutoff],
@@ -304,6 +316,7 @@ impl Db {
         Ok(n as u64)
     }
 
+    /// Aggregate usage over a date range, optionally filtered by interface.
     pub fn sum_range_iface(&self, from: Date, to: Date, iface: Option<&str>) -> Result<DayRow> {
         let from_s = from.strftime("%Y-%m-%d").to_string();
         let to_s = to.strftime("%Y-%m-%d").to_string();
@@ -424,6 +437,7 @@ impl Db {
         Ok(row)
     }
 
+    /// List daily rows in a date range, newest first.
     pub fn list_days_range(&self, from: Date, to: Date) -> Result<Vec<DayRow>> {
         let from_s = from.strftime("%Y-%m-%d").to_string();
         let to_s = to.strftime("%Y-%m-%d").to_string();
@@ -447,6 +461,7 @@ impl Db {
         Ok(rows)
     }
 
+    /// List the most recent `limit` daily rows, newest first.
     pub fn list_days(&self, limit: Option<u32>) -> Result<Vec<DayRow>> {
         let with_peak = self.has_peak_at()?;
         let select_cols = if with_peak {
@@ -472,6 +487,7 @@ impl Db {
         Ok(rows)
     }
 
+    /// Return the top `n` days by total bytes used.
     pub fn top_days(&self, n: u32) -> Result<Vec<DayRow>> {
         let with_peak = self.has_peak_at()?;
         let select_cols = if with_peak {
@@ -490,6 +506,7 @@ impl Db {
         Ok(rows)
     }
 
+    /// Return the most recent sample timestamp, or `None` if no data exists.
     pub fn last_sample_at(&self) -> Result<Option<String>> {
         if !self.has_peak_at()? {
             return Ok(None);
@@ -513,6 +530,7 @@ impl Db {
         Ok(s)
     }
 
+    /// Return the distinct interface names recorded in `interface_usage`.
     pub fn known_interfaces(&self) -> Result<Vec<String>> {
         if !self.has_interface_table()? {
             return Ok(vec![]);
@@ -526,6 +544,7 @@ impl Db {
         Ok(rows)
     }
 
+    /// Return the earliest recorded date, or `None` if the table is empty.
     pub fn earliest_date(&self) -> Result<Option<Date>> {
         let s: Option<String> = self
             .conn
@@ -533,13 +552,15 @@ impl Db {
             .optional()?
             .flatten();
         match s {
-            Some(s) => Ok(Some(s.parse::<Date>().map_err(|e| {
-                anyhow::anyhow!("invalid date in db: {e}")
-            })?)),
+            Some(s) => Ok(Some(
+                s.parse::<Date>()
+                    .map_err(|e| anyhow::anyhow!("invalid date in db: {e}"))?,
+            )),
             None => Ok(None),
         }
     }
 
+    /// Return `true` if the `daily_usage` table exists.
     pub fn is_initialized(&self) -> Result<bool> {
         let n: Option<i64> = self
             .conn

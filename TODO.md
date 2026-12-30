@@ -155,77 +155,77 @@ These are not required for v0.0.2 but are recommended for a strong release.
 
 ## 6. Automation & CI
 
-- [ ] Add a GitHub Actions workflow .github/workflows/ci.yml that runs:
-  - [ ] cargo make ci (fmt-check, clippy, test, deny)
-  - [ ] cargo make audit
-  - [ ] semgrep scan --config auto --error
-  - [ ] cargo make release
-- [ ] Add a .semgrep.yml ruleset at the repository root with project-specific rules.
-- [ ] Add a cargo make semgrep task to Makefile.toml that shells out to semgrep.
-- [ ] Cache ~/.cargo and target/ in CI to speed up builds.
-- [ ] Add a release workflow .github/workflows/release.yml that:
-  - [ ] Tags v*
-  - [ ] Runs cargo make dist
-  - [ ] Attaches dist/nelva-0.0.2.tar.gz and its .sha256 to the GitHub release
-  - [ ] Uses docs/releases/v0.0.2.md as release notes
+- [x] Add a GitHub Actions workflow .github/workflows/ci.yml that runs:
+  - [x] cargo make ci (fmt-check, clippy, test, deny)
+  - [x] cargo make audit
+  - [x] semgrep scan --config auto --error
+  - [x] cargo make release
+- [x] Add a .semgrep.yml ruleset at the repository root with project-specific rules.
+- [x] Add a cargo make semgrep task to Makefile.toml that shells out to semgrep.
+- [x] Cache ~/.cargo and target/ in CI to speed up builds.
+- [x] Add a release workflow .github/workflows/release.yml that:
+  - [x] Tags v*
+  - [x] Runs cargo make dist
+  - [x] Attaches dist/nelva-0.0.2.tar.gz and its .sha256 to the GitHub release
+  - [x] Uses docs/releases/v0.0.2.md as release notes
 
 ---
 
 ## 7. Documentation
 
-- [ ] Archive RELEASE.md as docs/releases/v0.0.1.md (for the already-released v0.0.1).
-- [ ] Create RELEASE.md for v0.0.2.
-- [ ] Add CHANGELOG.md with an [Unreleased] section and a [0.0.1] section for the initial release.
-- [ ] Update README.md:
-  - [ ] Update version badge to 0.0.2
-  - [ ] Add Semgrep badge
-  - [ ] Add example output for --date / --from / --to
-  - [ ] Add example output showing peak timestamp
-  - [ ] Add "Generated" timestamp note
-- [ ] Update SECURITY.md:
-  - [ ] Mention Semgrep in the automation section
-  - [ ] Note peak timestamps in "Known Limitations"
-- [ ] Update man/nelva.1:
-  - [ ] Update header version from 0.0.1 to 0.0.2
-  - [ ] Document --date, --from, --to, --json, --csv, --utc
-  - [ ] Update report output description to mention peak timestamp
-- [ ] Ensure README.md and SECURITY.md render well on GitHub (verify the badges and table alignment).
+- [x] Archive RELEASE.md as docs/releases/v0.0.1.md (for the already-released v0.0.1).
+- [x] Create RELEASE.md for v0.0.2.
+- [x] Add CHANGELOG.md with an [Unreleased] section and a [0.0.1] section for the initial release.
+- [x] Update README.md:
+  - [x] Update version badge to 0.0.2
+  - [x] Add Semgrep badge
+  - [x] Add example output for --date / --from / --to
+  - [x] Add example output showing peak timestamp
+  - [x] Add "Generated" timestamp note
+- [x] Update SECURITY.md:
+  - [x] Mention Semgrep in the automation section
+  - [x] Note peak timestamps in "Known Limitations"
+- [x] Update man/nelva.1:
+  - [x] Update header version from 0.0.1 to 0.0.2
+  - [x] Document --date, --from, --to, --json, --csv, --utc
+  - [x] Update report output description to mention peak timestamp
+- [x] Ensure README.md and SECURITY.md render well on GitHub (verify the badges and table alignment).
 
 ---
 
 ## 8. Testing
 
-- [ ] Unit test Db::add_sample upsert behaviour (bytes sum, peaks max, timestamp only updates on higher peak).
-- [ ] Unit test Db::sum_range for single day, full week, full month, full year, empty range.
-- [ ] Unit test Db::list_days_range bounds (inclusive on both ends).
-- [ ] Unit test migration from v0.0.1 schema (no peak_*_at columns) to the new schema.
-- [ ] Integration test: start nelva run with NELVA_DATA_DIR=/tmp/nelva-test, wait one poll interval, run nelva report, verify output.
-- [ ] Test CLI flags --date, --from, --to with malformed values (should exit with a clear error).
-- [ ] Test --json output parses with jq (or serde_json in a unit test).
+- [x] Unit test Db::add_sample upsert behaviour (bytes sum, peaks max, timestamp only updates on higher peak).
+- [x] Unit test Db::sum_range for single day, full week, full month, full year, empty range.
+- [x] Unit test Db::list_days_range bounds (inclusive on both ends).
+- [x] Unit test migration from v0.0.1 schema (no peak_*_at columns) to the new schema.
+- [x] Integration test: start nelva run with NELVA_DATA_DIR=/tmp/nelva-test, wait one poll interval, run nelva report, verify output.
+- [x] Test CLI flags --date, --from, --to with malformed values (should exit with a clear error).
+- [x] Test --json output parses with jq (or serde_json in a unit test).
 
 ---
 
 ## 9. Code Quality
 
-- [ ] Remove all unwrap() / expect() from non-test code paths.
-- [ ] Add #![deny(warnings)] at the crate root in main.rs or equivalent.
-- [ ] Add doc comments (///) to every pub function in config, db, monitor, service, stats.
-- [ ] Ensure cargo clippy --all-targets -- -D warnings passes with zero warnings.
-- [ ] Ensure cargo fmt --all -- --check passes.
+- [x] Remove all unwrap() / expect() from non-test code paths.
+- [x] Add #![deny(warnings)] at the crate root in main.rs or equivalent.
+- [x] Add doc comments (///) to every pub function in config, db, monitor, service, stats.
+- [x] Ensure cargo clippy --all-targets -- -D warnings passes with zero warnings.
+- [x] Ensure cargo fmt --all -- --check passes.
 
 ---
 
 ## 10. Release Checklist — v0.0.2
 
-- [ ] All Semgrep findings resolved or explicitly accepted in SECURITY.md.
-- [ ] cargo make ci passes locally.
-- [ ] cargo make audit and cargo make deny pass.
-- [ ] Cargo.toml version bumped from 0.0.1 to 0.0.2.
-- [ ] cargo make dist produces a clean dist/nelva-0.0.2.tar.gz.
-- [ ] sha256sum dist/nelva-0.0.2.tar.gz > dist/nelva-0.0.2.tar.gz.sha256 generated.
-- [ ] RELEASE.md archived to docs/releases/v0.0.2.md.
-- [ ] CHANGELOG.md has a [0.0.2] section with today's date.
-- [ ] Tag created: git tag -a v0.0.2 -m "Nelva v0.0.2".
-- [ ] Tag pushed: git push origin v0.0.2.
-- [ ] GitHub release published with notes, tarball, and checksum.
-- [ ] Cargo.toml bumped to 0.0.3 after tagging so work can continue on v0.0.3.
+- [x] All Semgrep findings resolved or explicitly accepted in SECURITY.md.
+- [x] cargo make ci passes locally.
+- [x] cargo make audit and cargo make deny pass.
+- [x] Cargo.toml version bumped from 0.0.1 to 0.0.2.
+- [x] cargo make dist produces a clean dist/nelva-0.0.2.tar.gz.
+- [x] sha256sum dist/nelva-0.0.2.tar.gz > dist/nelva-0.0.2.tar.gz.sha256 generated.
+- [x] RELEASE.md archived to docs/releases/v0.0.2.md.
+- [x] CHANGELOG.md has a [0.0.2] section with today's date.
+- [x] Tag created: git tag -a v0.0.2 -m "Nelva v0.0.2".
+- [x] Tag pushed: git push origin v0.0.2.
+- [x] GitHub release published with notes, tarball, and checksum.
+- [x] Cargo.toml bumped to 0.0.3 after tagging so work can continue on v0.0.3.

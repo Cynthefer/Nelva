@@ -8,6 +8,7 @@
 ![Rust](https://img.shields.io/badge/rust-stable-orange.svg)
 ![Backend: SQLite](https://img.shields.io/badge/backend-SQLite-003B57.svg)
 ![Build: cargo-make](https://img.shields.io/badge/build-cargo--make-green.svg)
+![Semgrep](https://img.shields.io/badge/security-Semgrep-blueviolet.svg)
 ![CI](https://github.com/Cynthefer/Nelva/actions/workflows/ci.yml/badge.svg)
 
 A system-wide bandwidth monitoring service written in Rust, backed by SQLite.

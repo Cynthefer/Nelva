@@ -8,9 +8,12 @@ use tokio::time::sleep;
 
 use crate::{config, db::Db, monitor};
 
+/// Read the effective UID without `unsafe` by parsing `/proc/self/status`.
+///
+/// Returns an error if the file cannot be read or the `Uid:` line is missing.
 pub fn effective_uid() -> Result<u32> {
-    let status = std::fs::read_to_string("/proc/self/status")
-        .context("reading /proc/self/status")?;
+    let status =
+        std::fs::read_to_string("/proc/self/status").context("reading /proc/self/status")?;
     for line in status.lines() {
         if let Some(rest) = line.strip_prefix("Uid:") {
             let mut it = rest.split_whitespace();
@@ -25,12 +28,16 @@ pub fn effective_uid() -> Result<u32> {
     anyhow::bail!("Uid line missing from /proc/self/status");
 }
 
+/// Return the system hostname, or `"unknown"` if it cannot be read.
 pub fn hostname() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "unknown".to_string())
 }
 
+/// Format the current time as `YYYY-MM-DD HH:MM:SS` with zone abbreviation.
+///
+/// When `utc` is true, the timestamp is in UTC with a `UTC` suffix.
 pub fn format_now(utc: bool) -> String {
     if utc {
         ZonedDateTime::now()
@@ -44,6 +51,12 @@ pub fn format_now(utc: bool) -> String {
     }
 }
 
+/// Run the background monitoring loop.
+///
+/// Must be executed as root. Opens the database in writer mode (which runs
+/// schema migrations), samples interface counters on `poll_interval_secs`,
+/// upserts samples into `daily_usage` and `interface_usage`, and prunes old
+/// rows once per hour.
 pub async fn run() -> Result<()> {
     let cfg = config::load()?;
     cfg.validate()?;
@@ -58,9 +71,7 @@ pub async fn run() -> Result<()> {
 
     let host = hostname();
     let started_at = format_now(false);
-    info!(
-        "Host: {host}  |  User: root (uid {euid})  |  Time: {started_at}"
-    );
+    info!("Host: {host}  |  User: root (uid {euid})  |  Time: {started_at}");
     info!(
         "nelva starting (poll {}s, retain {}d)",
         cfg.poll_interval_secs, cfg.retain_days
@@ -93,9 +104,7 @@ pub async fn run() -> Result<()> {
                     let sample_at = now.strftime("%Y-%m-%dT%H:%M:%S").to_string();
                     let today = now.date();
 
-                    if let Err(e) =
-                        db.add_sample(today, rx, tx, rx_bps, tx_bps, &sample_at)
-                    {
+                    if let Err(e) = db.add_sample(today, rx, tx, rx_bps, tx_bps, &sample_at) {
                         warn!("db write failed: {e:#}");
                     }
 

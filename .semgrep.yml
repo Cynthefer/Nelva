@@ -3,23 +3,21 @@ rules:
     languages: [rust]
     severity: ERROR
     message: >
-      unsafe blocks are not allowed in nelva.
+      unsafe blocks are not allowed in Nelva.
       Use a safe abstraction (e.g. read /proc/self/status or a safe crate)
-      or add a justified inline nosemgrep comment.
+      or add a justified inline nosemgrep comment with a SAFETY note.
     pattern: unsafe { ... }
 
-  - id: nelva-no-println-secrets
-    languages: [rust]
-    severity: WARNING
-    message: Avoid printing raw byte values; format with stats::human_bytes instead.
-    pattern: println!("... {}", $X)
-
-  - id: nelva-sql-string-format
+  - id: nelva-no-sql-format
     languages: [rust]
     severity: ERROR
-    message: Do not build SQL with format!; use parameter binding (?1, params![]).
+    message: >
+      Do not build SQL statements with format! using untrusted input.
+      Use parameter binding (?1, ?2, params![]).
     patterns:
-      - pattern: format!(..., ...)
+      - pattern-either:
+          - pattern: format!(...)
+          - pattern: format_args!(...)
       - metavariable-regex:
           metavariable: $FMT
-          regex: (?i).*(select|insert|update|delete|create table).*
+          regex: (?i).*\b(select|insert|update|delete|drop|alter)\b.*

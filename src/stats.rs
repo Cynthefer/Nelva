@@ -8,13 +8,20 @@ use serde::Serialize;
 use crate::db::{DayRow, Db};
 use crate::service::{effective_uid, format_now, hostname};
 
+/// One period row in the report (e.g. Today, Last 7 days).
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PeriodSummary {
+    /// Label for the period.
     pub period: String,
+    /// Peak bandwidth observed in the period, in bytes/second.
     pub peak_bps: u64,
+    /// Timestamp of the peak, if known.
     pub peak_at: Option<String>,
+    /// Total bytes used (download + upload).
     pub total_used: u64,
+    /// Total downloaded bytes.
     pub downloaded: u64,
+    /// Total uploaded bytes.
     pub uploaded: u64,
 }
 
@@ -31,13 +38,20 @@ impl PeriodSummary {
     }
 }
 
+/// One per-date breakdown row.
 #[derive(Debug, Clone, Serialize)]
 pub struct DaySummary {
+    /// Date string in `YYYY-MM-DD`.
     pub date: String,
+    /// Peak bandwidth observed that day.
     pub peak_bps: u64,
+    /// Timestamp of the peak, if known.
     pub peak_at: Option<String>,
+    /// Total bytes used that day.
     pub total_used: u64,
+    /// Total downloaded bytes that day.
     pub downloaded: u64,
+    /// Total uploaded bytes that day.
     pub uploaded: u64,
 }
 
@@ -54,17 +68,28 @@ impl From<&DayRow> for DaySummary {
     }
 }
 
+/// Complete report payload, also serialized for `--json`.
 #[derive(Debug, Clone, Serialize)]
 pub struct ReportData {
+    /// Hostname of the machine that generated the report.
     pub host: String,
+    /// User that generated the report (`root` or `uid:N`).
     pub user: String,
+    /// Generation timestamp in the requested timezone.
     pub generated_at: String,
+    /// Generation timestamp in UTC.
     pub generated_at_utc: String,
+    /// Whether UTC mode was requested.
     pub utc_mode: bool,
+    /// Explicit date or date range, if one was requested.
     pub range: Option<(String, String)>,
+    /// Interface filter, if one was requested.
     pub iface: Option<String>,
+    /// True when the requested date or range has no data.
     pub empty: bool,
+    /// Period summary rows.
     pub periods: Vec<PeriodSummary>,
+    /// Per-date breakdown rows.
     pub days: Vec<DaySummary>,
 }
 
@@ -114,6 +139,7 @@ fn year_bounds(now: Date) -> (Date, Date) {
     (start, end)
 }
 
+/// Format a byte count using binary units (KB, MB, GB, TB, PB).
 pub fn human_bytes(bytes: u64) -> String {
     const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
     let mut v = bytes as f64;
@@ -129,6 +155,7 @@ pub fn human_bytes(bytes: u64) -> String {
     }
 }
 
+/// Format a byte-per-second rate.
 pub fn human_rate(bps: u64) -> String {
     format!("{}/s", human_bytes(bps))
 }
@@ -162,6 +189,7 @@ fn print_summary(s: &PeriodSummary) {
     );
 }
 
+/// Build a `ReportData` from the database using the requested filters.
 pub fn build_report(
     db: &Db,
     date: Option<Date>,
@@ -225,7 +253,7 @@ pub fn build_report(
         let row = db.sum_range_iface(start, end, iface)?;
         let is_empty = days.is_empty();
         if let Some(n) = top {
-            days.sort_by(|a, b| b.used().cmp(&a.used()));
+            days.sort_by_key(|a| std::cmp::Reverse(a.used()));
             days.truncate(n as usize);
         }
         let label = format!(
@@ -260,11 +288,8 @@ pub fn build_report(
     let (y0, y1) = year_bounds(now);
 
     let today_row = db.sum_range_iface(now, now, iface)?;
-    let last7_row = db.sum_range_iface(
-        now.checked_sub(Span::new().days(6)).unwrap(),
-        now,
-        iface,
-    )?;
+    let last7_row =
+        db.sum_range_iface(now.checked_sub(Span::new().days(6)).unwrap(), now, iface)?;
     let week_row = db.sum_range_iface(w0, w1, iface)?;
     let month_row = db.sum_range_iface(m0, m1, iface)?;
     let year_row = db.sum_range_iface(y0, y1, iface)?;
@@ -278,10 +303,7 @@ pub fn build_report(
     ];
 
     let days: Vec<DaySummary> = if let Some(n) = top {
-        db.top_days(n)?
-            .iter()
-            .map(DaySummary::from)
-            .collect()
+        db.top_days(n)?.iter().map(DaySummary::from).collect()
     } else {
         db.list_days(Some(30))?
             .iter()
@@ -329,6 +351,8 @@ fn print_csv(data: &ReportData) {
     }
 }
 
+/// Print the report to stdout in table, JSON, or CSV form.
+#[allow(clippy::too_many_arguments)]
 pub fn print_report(
     date: Option<Date>,
     from: Option<Date>,
@@ -420,6 +444,7 @@ pub fn print_report(
     Ok(())
 }
 
+/// Print the status summary (host, user, time, DB size, last sample).
 pub fn print_status() -> Result<()> {
     let db = Db::open_reader()?;
     let host = hostname();
@@ -469,6 +494,7 @@ pub fn print_status() -> Result<()> {
     Ok(())
 }
 
+/// Export daily history as CSV to stdout or a file.
 pub fn export_csv(from: Option<Date>, to: Option<Date>, out: Option<&str>) -> Result<()> {
     let db = Db::open_reader()?;
     if !db.is_initialized()? {

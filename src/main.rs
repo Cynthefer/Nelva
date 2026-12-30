@@ -101,10 +101,7 @@ fn validate_not_future(d: Date, flag: &str, utc: bool) -> Result<()> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("info"),
-    )
-    .init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     match Cli::parse().command {
         Commands::Run => service::run().await?,
@@ -119,18 +116,9 @@ async fn main() -> Result<()> {
             top,
             iface,
         } => {
-            let date = date
-                .as_deref()
-                .map(|s| parse_date(s, "date"))
-                .transpose()?;
-            let from = from
-                .as_deref()
-                .map(|s| parse_date(s, "from"))
-                .transpose()?;
-            let to = to
-                .as_deref()
-                .map(|s| parse_date(s, "to"))
-                .transpose()?;
+            let date = date.as_deref().map(|s| parse_date(s, "date")).transpose()?;
+            let from = from.as_deref().map(|s| parse_date(s, "from")).transpose()?;
+            let to = to.as_deref().map(|s| parse_date(s, "to")).transpose()?;
 
             if let Some(d) = date {
                 validate_not_future(d, "date", utc)?;
@@ -165,14 +153,8 @@ async fn main() -> Result<()> {
         }
         Commands::Status => stats::print_status()?,
         Commands::Export { from, to, out } => {
-            let from = from
-                .as_deref()
-                .map(|s| parse_date(s, "from"))
-                .transpose()?;
-            let to = to
-                .as_deref()
-                .map(|s| parse_date(s, "to"))
-                .transpose()?;
+            let from = from.as_deref().map(|s| parse_date(s, "from")).transpose()?;
+            let to = to.as_deref().map(|s| parse_date(s, "to")).transpose()?;
             stats::export_csv(from, to, out.as_deref())?;
         }
         Commands::Prune { days } => {

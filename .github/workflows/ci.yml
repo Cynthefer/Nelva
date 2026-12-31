@@ -16,8 +16,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
 
       - uses: dtolnay/rust-toolchain@1.89
         with:

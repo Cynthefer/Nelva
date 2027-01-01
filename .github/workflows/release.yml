@@ -65,7 +65,7 @@ jobs:
         id: notes
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          NOTES="docs/releases/v${VERSION}.md"
+          NOTES="docs/releases/${VERSION}.md"
           if [ -f "$NOTES" ]; then
             echo "path=$NOTES" >> "$GITHUB_OUTPUT"
             echo "Found release notes at $NOTES"

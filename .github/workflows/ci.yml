@@ -15,7 +15,7 @@ jobs:
     name: Build, lint, test, deny
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6.0.3
         env:
           GITHUB_DEFAULT_HASH: sha256
 
@@ -62,7 +62,7 @@ jobs:
     name: Semgrep
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6.0.3
         env:
           GITHUB_DEFAULT_HASH: sha256
 

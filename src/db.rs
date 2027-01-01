@@ -686,8 +686,11 @@ mod tests {
     use std::path::PathBuf;
 
     fn tmp_db(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nelva-test-{name}"));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("nelva-test-{name}-"))
+            .tempdir()
+            .expect("create tempdir")
+            .keep();
         let p = dir.join("nelva.db");
         let _ = std::fs::remove_file(&p);
         let _ = std::fs::remove_file(dir.join("nelva.db-wal"));

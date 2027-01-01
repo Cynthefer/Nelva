@@ -16,6 +16,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        env:
+          GITHUB_DEFAULT_HASH: sha256
 
       - uses: dtolnay/rust-toolchain@1.89
         with:
@@ -61,6 +63,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        env:
+          GITHUB_DEFAULT_HASH: sha256
 
       - uses: actions/setup-python@v5
         with:

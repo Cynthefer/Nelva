@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
+use crate::config::matches_any;
+
 /// Cumulative byte counters for a single network interface.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct InterfaceCounters {
@@ -14,17 +16,17 @@ pub struct InterfaceCounters {
     pub tx_bytes: u64,
 }
 
-/// Snapshot every non-loopback interface's cumulative byte counters.
+/// Snapshot every interface, excluding those that match `excludes`.
 ///
-/// Reads `/sys/class/net/*/statistics/{rx,tx}_bytes`. These counters are
-/// host-wide and include traffic from every user and process.
-pub fn snapshot() -> Result<HashMap<String, InterfaceCounters>> {
+/// If `excludes` contains `"*"`, every interface is excluded (used to test
+/// empty accounting).
+pub fn snapshot(excludes: &[String]) -> Result<HashMap<String, InterfaceCounters>> {
     let mut out = HashMap::new();
     let base = Path::new("/sys/class/net");
     for entry in fs::read_dir(base).with_context(|| format!("reading {:?}", base))? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
-        if name == "lo" {
+        if matches_any(&name, excludes) {
             continue;
         }
         let stats_dir = entry.path().join("statistics");
@@ -45,10 +47,7 @@ fn read_u64(path: &Path) -> Result<u64> {
     Ok(fs::read_to_string(path)?.trim().parse::<u64>()?)
 }
 
-/// Compute positive-only byte deltas between two snapshots.
-///
-/// Negative deltas (interface bounce, 32-bit wraparound) are ignored rather
-/// than interpreted as a spike.
+/// Positive-only byte deltas between two snapshots.
 pub fn diff(
     prev: &HashMap<String, InterfaceCounters>,
     curr: &HashMap<String, InterfaceCounters>,

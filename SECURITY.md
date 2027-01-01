@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---------|-----------|
-| 0.0.1   | Yes       |
+| 0.0.x   | Yes       |
 
 Only the latest 0.0.x release receives security fixes. As the project is
 pre-1.0, breaking changes may land at any time.
@@ -16,7 +16,8 @@ Do not open a public issue for security problems.
 Report vulnerabilities privately to:
 
 - Email: cynthefer@gmail.com
-- GitHub: use the private vulnerability reporting form on this repository
+- GitHub: use the private vulnerability reporting form at
+  https://github.com/Cynthefer/Nelva/security/advisories/new
 
 Please include:
 
@@ -87,6 +88,17 @@ ProtectHome=true, etc.).
 nelva run refuses to start if euid != 0. This is a safety net against a
 misconfigured unit; it is not a security boundary by itself.
 
+### Commands added in v0.0.3
+
+- nelva backup --out PATH: read-only VACUUM INTO; requires read access,
+  runnable by the nelva group. Destination must be writable by the caller.
+- nelva restore --from PATH: requires root; stops the service, verifies the
+  backup with PRAGMA integrity_check, replaces the live database, restarts
+  the service.
+- nelva vacuum: opens the DB as writer; requires root.
+- nelva doctor: checks permissions, DB state, freshness, systemd; some
+  checks are skipped if systemd is unavailable.
+
 ---
 
 ## Files and Permissions
@@ -144,6 +156,8 @@ to "can see this host's bandwidth usage". Do not add untrusted users to it.
 - Unmaintained dependencies - chrono has been replaced with jiff, and
   rusqlite is pinned to 0.41+ (libsqlite3-sys 0.39+) to fix
   RUSTSEC-2026-0459 (CVE-2026-119375).
+- Backup integrity on restore - nelva restore opens the backup read-only
+  and runs PRAGMA integrity_check before replacing the live database.
 
 ---
 
@@ -252,7 +266,8 @@ When deploying Nelva, verify:
 - [ ] nelva group membership is reviewed - no catch-all accounts.
 - [ ] Root login is restricted to trusted administrators.
 - [ ] A backup of /var/lib/nelva/nelva.db is taken regularly if the data
-      matters (e.g. sqlite3 ... ".backup /path/to/backup.db").
+      matters (e.g. sqlite3 ... ".backup /path/to/backup.db" or
+      sudo nelva backup --out /path/to/backup.db).
 - [ ] cargo make ci passes on the deployed revision (fmt, clippy, test,
       deny, semgrep).
 
@@ -272,12 +287,15 @@ guarantees:
 - Peak bandwidth is per-day, not per-second. peak_rx_bps and peak_tx_bps
   are the maximum average rate over any single poll window in that day,
   not a true instantaneous peak.
-- Peak timestamps are approximate. As of v0.0.2, daily_usage stores
-  peak_rx_at and peak_tx_at (ISO-8601 local time) recorded when the peak
-  rate was observed. The timestamp marks the end of the poll window that
-  produced the peak, accurate to poll_interval_secs (default 5 seconds).
-  Rows migrated from v0.0.1 databases have NULL peak timestamps, since
-  the original timestamp was never recorded.
+- Peak timestamps are approximate. daily_usage stores peak_rx_at and
+  peak_tx_at (ISO-8601 local time) recorded when the peak rate was observed.
+  The timestamp marks the end of the poll window that produced the peak,
+  accurate to poll_interval_secs (default 5 seconds). Rows migrated from
+  older databases have NULL peak timestamps.
+- Interface exclusions by default. Nelva excludes lo, docker*, veth*,
+  vnet*, tap*, and br-* from host-wide totals. On hosts running VMs or
+  containers this prevents double-counting; if you need every interface
+  included, set exclude_interfaces to ["*"] in config.json.
 - Local time. Dates and peak timestamps use the local timezone at the
   moment of recording. Changing the timezone or the clock can create or
   merge rows. Use --utc on nelva report to display times in UTC.
@@ -304,7 +322,7 @@ If you believe the deployed Nelva database has been tampered with:
 
 There is no cryptographic mechanism to detect a root-level editor. If
 tamper-evidence matters, wrap the database in an append-only log or hash
-chain - this is out of scope for v0.0.x.
+chain - this is out of scope for v0.x.
 
 ---
 

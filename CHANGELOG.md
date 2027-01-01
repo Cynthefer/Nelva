@@ -3,44 +3,90 @@
 All notable changes to Nelva are documented here.
 
 The format follows Keep a Changelog, and this project adheres to Semantic
-Versioning. As the project is pre-1.0, every bump in 0.0.x may include breaking
+Versioning. As the project is pre-1.0, every bump in 0.x may include breaking
 changes.
 
-## [Unreleased]
+## [0.0.3] — 2027-01-02
 
 ### Added
 
-- `nelva report --date`, `--from`, `--to`, `--since` for single-date and range queries
-- Peak bandwidth timestamps (`peak_rx_at`, `peak_tx_at`)
-- Host, user, and timestamp header in `report`, `path`, and `run` logs
-- `--utc` flag on `report` and `path`
-- `--json`, `--csv`, `--total-only`, `--top N`, `--iface` options on `report`
-- `interface_usage` table and per-interface sampling
-- `nelva status`, `nelva export`, `nelva prune`, `nelva version`, `nelva completions`
-- `build.rs` embedding git commit and build date
-- Semgrep ruleset, `cargo make semgrep`, CI and release workflows
-- `docs/releases/` directory
+- Default interface exclusions (`lo`, `docker*`, `veth*`, `vnet*`, `tap*`, `br-*`)
+  to prevent double-counting on hosts running VMs or containers
+- `exclude_interfaces` config field; `"*"` disables exclusions
+- `schema_version` table and versioned migration steps
+- `nelva doctor` — checks data directory permissions, DB file permissions,
+  effective UID, DB readability and writability, schema version, pending
+  migrations, last-sample freshness, and systemd service state
+- `nelva backup --out PATH` (`VACUUM INTO`)
+- `nelva restore --from PATH` with integrity check
+- `nelva vacuum` gated on free pages, reports reclaimed size
+- `nelva whoami`
+- `nelva list-interfaces` with last-seen timestamps
+- Report time shortcuts: `--today`, `--yesterday`, `--week`, `--last-week`,
+  `--month`, `--last-month`, `--year`
+- Report bar chart in the breakdown (scaled to max) and share percentage
+- `nelva report --spark` — 30-day unicode sparkline
+- `nelva report --prometheus` — Prometheus textfile exporter
+- `nelva report --compare yesterday|last-week`
+- Average per day in the breakdown
+- Optional plan tracking via `plan_gb` and `plan_reset_day`
+- `--quiet`, `--verbose`, `--color`, `--pager` flags on `report`
+- `config.example.json`
+- Commented first-run config written with `_comment` keys
+- `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`
+- Issue templates (`bug.md`, `feature.md`) and PR template
+- Migration unit test (v0.0.1-style schema → current)
 
 ### Changed
 
-- `chrono` replaced by `jiff` (fixes RUSTSEC-2026-0543)
-- `rusqlite` bumped to 0.41 / `libsqlite3-sys` 0.39 (fixes RUSTSEC-2026-0459)
-- SQLite schema auto-migrates on first writer open (v0.0.1 → v0.0.2)
-- Report table columns renamed `Download` and `Upload`
-- Peak time shown as `HH:MM:SS` next to `Peak BW`
+- Report table layout: added bar chart and share columns; separator widened to 98 chars
+- `WarnLimiter` now logs suppressed-count on window rollover
+- `prune --days` refuses to run as non-root
+- Config validation now covers `plan_gb`, `plan_reset_day`, and `color`
 
 ### Fixed
 
-- `nelva report` no longer errors on a stale schema when columns are missing
-- `--from` after `--to` rejected with a clear message before opening the DB
-- Future dates rejected for `--date`, `--from`, `--to`
-- Empty date/range results print `No data recorded for this range.`
+- `--iface-all` flag now accepted and documented as a no-op (exclusions live in config)
+- `restore` verifies source integrity before replacing the live DB
 
 ### Security
 
-- Removed all `unsafe` blocks; effective UID parsed from `/proc/self/status`
+- `restore` opens the backup read-only and runs `PRAGMA integrity_check`
+- All new SQL continues to use parameter binding
+
+## [0.0.2] — 2026-12-31
+
+### Added
+
+- `nelva report --date`, `--from`, `--to`, `--since`
+- Peak timestamps (`peak_rx_at`, `peak_tx_at`) and `HH:MM:SS` display
+- Host, user, and timestamp header on `report`, `path`, `status`, `run` logs
+- `--utc` flag
+- `--json`, `--csv`, `--total-only`, `--top N`, `--iface`
+- `interface_usage` table and per-interface sampling
+- `nelva status`, `nelva export`, `nelva prune`, `nelva version`, `nelva completions`
+- `build.rs` embedding git commit and build date
+- Semgrep ruleset, CI and release workflows
+
+### Changed
+
+- `chrono` → `jiff` (RUSTSEC-2026-0543)
+- `rusqlite` 0.31 → 0.41 / `libsqlite3-sys` 0.39+ (RUSTSEC-2026-0459)
+- Auto schema migration from v0.0.1 on first writer open
+- Columns renamed `Download` and `Upload`
+
+### Fixed
+
+- Read-only report works on v0.0.1 databases missing new columns
+- `--from` after `--to` rejected before opening DB
+- Future dates rejected for `--date`, `--from`, `--to`
+- Empty range reports `No data recorded for this range.`
+
+### Security
+
+- Removed all `unsafe` blocks
 - Semgrep `nelva-no-unsafe` rule enforced in CI
-- `deny.toml` updated for cargo-deny 0.16+ schema (`version = 2`, `yanked`)
+- `deny.toml` updated for cargo-deny 0.16+
 
 ## [0.0.1] — 2026-12-27
 

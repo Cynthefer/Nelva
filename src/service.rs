@@ -3,14 +3,57 @@
 use anyhow::{Context, Result};
 use jiff::ZonedDateTime;
 use log::{info, warn};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
 
 use crate::{config, db::Db, monitor};
 
-/// Read the effective UID without `unsafe` by parsing `/proc/self/status`.
+/// Rate-limited warning helper.
 ///
-/// Returns an error if the file cannot be read or the `Uid:` line is missing.
+/// Tracks each unique message key and logs at most once per `window`.
+/// When a new window opens after at least one suppression, it logs a
+/// follow-up line noting the suppressed count.
+struct WarnLimiter {
+    seen: HashMap<String, (Instant, u32)>,
+    window: Duration,
+}
+
+impl WarnLimiter {
+    fn new(window_secs: u64) -> Self {
+        Self {
+            seen: HashMap::new(),
+            window: Duration::from_secs(window_secs),
+        }
+    }
+
+    /// Returns true if the caller should log `key` now.
+    /// The limiter itself logs the suppressed count on window rollover.
+    fn should_log(&mut self, key: &str) -> bool {
+        let now = Instant::now();
+        match self.seen.get_mut(key) {
+            Some((last, count)) if now.duration_since(*last) < self.window => {
+                *count += 1;
+                false
+            }
+            Some((last, count)) => {
+                let suppressed = *count;
+                *last = now;
+                *count = 1;
+                if suppressed > 0 {
+                    warn!("{key} (suppressed {suppressed} repeats)");
+                }
+                true
+            }
+            None => {
+                self.seen.insert(key.to_string(), (now, 1));
+                true
+            }
+        }
+    }
+}
+
+/// Effective UID parsed from `/proc/self/status` (no `unsafe`).
 pub fn effective_uid() -> Result<u32> {
     let status =
         std::fs::read_to_string("/proc/self/status").context("reading /proc/self/status")?;
@@ -28,7 +71,7 @@ pub fn effective_uid() -> Result<u32> {
     anyhow::bail!("Uid line missing from /proc/self/status");
 }
 
-/// Return the system hostname, or `"unknown"` if it cannot be read.
+/// System hostname, or `"unknown"`.
 pub fn hostname() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .map(|s| s.trim().to_string())
@@ -36,8 +79,6 @@ pub fn hostname() -> String {
 }
 
 /// Format the current time as `YYYY-MM-DD HH:MM:SS` with zone abbreviation.
-///
-/// When `utc` is true, the timestamp is in UTC with a `UTC` suffix.
 pub fn format_now(utc: bool) -> String {
     if utc {
         ZonedDateTime::now()
@@ -52,11 +93,6 @@ pub fn format_now(utc: bool) -> String {
 }
 
 /// Run the background monitoring loop.
-///
-/// Must be executed as root. Opens the database in writer mode (which runs
-/// schema migrations), samples interface counters on `poll_interval_secs`,
-/// upserts samples into `daily_usage` and `interface_usage`, and prunes old
-/// rows once per hour.
 pub async fn run() -> Result<()> {
     let cfg = config::load()?;
     cfg.validate()?;
@@ -76,10 +112,16 @@ pub async fn run() -> Result<()> {
         "nelva starting (poll {}s, retain {}d)",
         cfg.poll_interval_secs, cfg.retain_days
     );
+    if !cfg.exclude_interfaces.is_empty() {
+        info!(
+            "excluding interfaces: {}",
+            cfg.exclude_interfaces.join(", ")
+        );
+    }
 
     let db = Db::open_writer()?;
 
-    let mut prev = monitor::snapshot()?;
+    let mut prev = monitor::snapshot(&cfg.exclude_interfaces)?;
     let mut names: Vec<_> = prev.keys().cloned().collect();
     names.sort();
     info!("accounting interfaces: {}", names.join(", "));
@@ -87,11 +129,12 @@ pub async fn run() -> Result<()> {
     let mut prev_tick = Instant::now();
     let interval = Duration::from_secs(cfg.poll_interval_secs);
     let mut prune_tick = Instant::now();
+    let mut warn_limiter = WarnLimiter::new(60);
 
     loop {
         sleep(interval).await;
 
-        match monitor::snapshot() {
+        match monitor::snapshot(&cfg.exclude_interfaces) {
             Ok(curr) => {
                 let elapsed = prev_tick.elapsed().as_secs_f64().max(0.5);
                 let (rx, tx) = monitor::diff(&prev, &curr);
@@ -105,7 +148,10 @@ pub async fn run() -> Result<()> {
                     let today = now.date();
 
                     if let Err(e) = db.add_sample(today, rx, tx, rx_bps, tx_bps, &sample_at) {
-                        warn!("db write failed: {e:#}");
+                        let msg = format!("db write failed: {e:#}");
+                        if warn_limiter.should_log(&msg) {
+                            warn!("{msg}");
+                        }
                     }
 
                     for (iface, curr_c) in &curr {
@@ -118,7 +164,10 @@ pub async fn run() -> Result<()> {
                                 if let Err(e) = db.add_interface_sample(
                                     today, iface, irx, itx, irx_bps, itx_bps, &sample_at,
                                 ) {
-                                    warn!("iface write failed ({iface}): {e:#}");
+                                    let msg = format!("iface write failed ({iface}): {e:#}");
+                                    if warn_limiter.should_log(&msg) {
+                                        warn!("{msg}");
+                                    }
                                 }
                             }
                         }
@@ -128,12 +177,20 @@ pub async fn run() -> Result<()> {
                 prev = curr;
                 prev_tick = Instant::now();
             }
-            Err(e) => warn!("snapshot failed: {e:#}"),
+            Err(e) => {
+                let msg = format!("snapshot failed: {e:#}");
+                if warn_limiter.should_log(&msg) {
+                    warn!("{msg}");
+                }
+            }
         }
 
         if prune_tick.elapsed() >= Duration::from_secs(3600) {
             if let Err(e) = db.prune(cfg.retain_days) {
-                warn!("prune failed: {e:#}");
+                let msg = format!("prune failed: {e:#}");
+                if warn_limiter.should_log(&msg) {
+                    warn!("{msg}");
+                }
             }
             prune_tick = Instant::now();
         }

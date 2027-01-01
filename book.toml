@@ -1,0 +1,7 @@
+[book]
+title = "Nelva"
+authors = ["Ntando Khanyile"]
+description = "A system-wide bandwidth monitoring service"
+
+[output.html]
+git-repository-url = "https://github.com/Cynthefer/Nelva"

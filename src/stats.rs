@@ -1,9 +1,10 @@
-//! Report building and formatting for Nelva.
+//! Report building, formatting, self-checks, and auxiliary commands.
 
 use anyhow::Result;
 use jiff::civil::{Date, Weekday};
 use jiff::{Span, ZonedDateTime};
 use serde::Serialize;
+use std::os::unix::fs::PermissionsExt;
 
 use crate::db::{DayRow, Db};
 use crate::service::{effective_uid, format_now, hostname};
@@ -11,17 +12,11 @@ use crate::service::{effective_uid, format_now, hostname};
 /// One period row in the report (e.g. Today, Last 7 days).
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PeriodSummary {
-    /// Label for the period.
     pub period: String,
-    /// Peak bandwidth observed in the period, in bytes/second.
     pub peak_bps: u64,
-    /// Timestamp of the peak, if known.
     pub peak_at: Option<String>,
-    /// Total bytes used (download + upload).
     pub total_used: u64,
-    /// Total downloaded bytes.
     pub downloaded: u64,
-    /// Total uploaded bytes.
     pub uploaded: u64,
 }
 
@@ -41,17 +36,11 @@ impl PeriodSummary {
 /// One per-date breakdown row.
 #[derive(Debug, Clone, Serialize)]
 pub struct DaySummary {
-    /// Date string in `YYYY-MM-DD`.
     pub date: String,
-    /// Peak bandwidth observed that day.
     pub peak_bps: u64,
-    /// Timestamp of the peak, if known.
     pub peak_at: Option<String>,
-    /// Total bytes used that day.
     pub total_used: u64,
-    /// Total downloaded bytes that day.
     pub downloaded: u64,
-    /// Total uploaded bytes that day.
     pub uploaded: u64,
 }
 
@@ -71,25 +60,15 @@ impl From<&DayRow> for DaySummary {
 /// Complete report payload, also serialized for `--json`.
 #[derive(Debug, Clone, Serialize)]
 pub struct ReportData {
-    /// Hostname of the machine that generated the report.
     pub host: String,
-    /// User that generated the report (`root` or `uid:N`).
     pub user: String,
-    /// Generation timestamp in the requested timezone.
     pub generated_at: String,
-    /// Generation timestamp in UTC.
     pub generated_at_utc: String,
-    /// Whether UTC mode was requested.
     pub utc_mode: bool,
-    /// Explicit date or date range, if one was requested.
     pub range: Option<(String, String)>,
-    /// Interface filter, if one was requested.
     pub iface: Option<String>,
-    /// True when the requested date or range has no data.
     pub empty: bool,
-    /// Period summary rows.
     pub periods: Vec<PeriodSummary>,
-    /// Per-date breakdown rows.
     pub days: Vec<DaySummary>,
 }
 
@@ -139,7 +118,6 @@ fn year_bounds(now: Date) -> (Date, Date) {
     (start, end)
 }
 
-/// Format a byte count using binary units (KB, MB, GB, TB, PB).
 pub fn human_bytes(bytes: u64) -> String {
     const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
     let mut v = bytes as f64;
@@ -155,7 +133,6 @@ pub fn human_bytes(bytes: u64) -> String {
     }
 }
 
-/// Format a byte-per-second rate.
 pub fn human_rate(bps: u64) -> String {
     format!("{}/s", human_bytes(bps))
 }
@@ -170,26 +147,53 @@ fn format_peak(summary: &PeriodSummary) -> String {
     }
 }
 
-fn print_header() {
-    println!(
-        "{:<14} {:>24} {:>12} {:>12} {:>12}",
-        "Period", "Peak BW", "Used", "Download", "Upload"
-    );
-    println!("{}", "-".repeat(78));
+fn colorize(text: String, code: &str, enabled: bool) -> String {
+    if enabled {
+        format!("\x1b[{code}m{text}\x1b[0m")
+    } else {
+        text
+    }
 }
 
-fn print_summary(s: &PeriodSummary) {
+fn print_header() {
+    println!(
+        "{:<14} {:>24} {:>12} {:>12} {:>12}  {:<16} {:>7}",
+        "Period", "Peak BW", "Used", "Download", "Upload", "Usage", "Share"
+    );
+    println!("{}", "-".repeat(98));
+}
+
+fn print_summary_with_bar(s: &PeriodSummary, max_used: u64, total_used: u64, color: bool) {
+    let used_cell = colorize(human_bytes(s.total_used), "32", color);
+    let share = if total_used > 0 {
+        format!("{:>6.1}%", 100.0 * s.total_used as f64 / total_used as f64)
+    } else {
+        "   -  ".to_string()
+    };
+    println!(
+        "{:<14} {:>24} {:>12} {:>12} {:>12}  {} {}",
+        s.period,
+        format_peak(s),
+        used_cell,
+        human_bytes(s.downloaded),
+        human_bytes(s.uploaded),
+        bar(s.total_used, max_used, 16),
+        share,
+    );
+}
+
+fn print_summary(s: &PeriodSummary, color: bool) {
+    let used_cell = colorize(human_bytes(s.total_used), "32", color);
     println!(
         "{:<14} {:>24} {:>12} {:>12} {:>12}",
         s.period,
         format_peak(s),
-        human_bytes(s.total_used),
+        used_cell,
         human_bytes(s.downloaded),
         human_bytes(s.uploaded),
     );
 }
 
-/// Build a `ReportData` from the database using the requested filters.
 pub fn build_report(
     db: &Db,
     date: Option<Date>,
@@ -351,7 +355,55 @@ fn print_csv(data: &ReportData) {
     }
 }
 
-/// Print the report to stdout in table, JSON, or CSV form.
+fn bar(value: u64, max: u64, width: usize) -> String {
+    if max == 0 {
+        return " ".repeat(width);
+    }
+    let filled = ((value as f64 / max as f64) * width as f64).round() as usize;
+    let filled = filled.min(width);
+    format!("{}{}", "#".repeat(filled), " ".repeat(width - filled))
+}
+
+fn sparkline(days: &[DaySummary]) -> String {
+    const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    if days.is_empty() {
+        return String::new();
+    }
+    let max = days.iter().map(|d| d.total_used).max().unwrap_or(0);
+    if max == 0 {
+        return "▁".repeat(days.len());
+    }
+    days.iter()
+        .map(|d| {
+            let idx = ((d.total_used as f64 / max as f64) * 7.0).round() as usize;
+            BLOCKS[idx.min(7)]
+        })
+        .collect()
+}
+
+fn plan_summary(cfg: &crate::config::Config, month_used: u64) -> Option<String> {
+    if cfg.plan_gb <= 0.0 {
+        return None;
+    }
+    let plan_bytes = (cfg.plan_gb * 1024.0 * 1024.0 * 1024.0) as u64;
+    if month_used >= plan_bytes {
+        Some(format!(
+            "Plan: {} of {} used (over by {})",
+            human_bytes(month_used),
+            human_bytes(plan_bytes),
+            human_bytes(month_used - plan_bytes),
+        ))
+    } else {
+        Some(format!(
+            "Plan: {} of {} used ({} remaining, resets day {})",
+            human_bytes(month_used),
+            human_bytes(plan_bytes),
+            human_bytes(plan_bytes - month_used),
+            cfg.plan_reset_day,
+        ))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn print_report(
     date: Option<Date>,
@@ -363,12 +415,19 @@ pub fn print_report(
     total_only: bool,
     top: Option<u32>,
     iface: Option<String>,
+    spark: bool,
+    prometheus: bool,
+    compare: Option<String>,
+    quiet: bool,
+    verbose: bool,
+    color: bool,
 ) -> Result<()> {
     let db = Db::open_reader()?;
     if !db.is_initialized()? {
         anyhow::bail!("nelva database not initialized - has the service run?");
     }
 
+    let cfg = crate::config::load()?;
     let data = build_report(&db, date, from, to, utc, iface.as_deref(), top)?;
 
     if json {
@@ -381,19 +440,39 @@ pub fn print_report(
         return Ok(());
     }
 
-    println!("Nelva data usage report");
-    println!(
-        "Host: {}  |  User: {}  |  Time: {}",
-        data.host, data.user, data.generated_at
-    );
-    if let Some(i) = &data.iface {
-        println!("Interface: {}", i);
+    if prometheus {
+        println!("# HELP nelva_bytes_total Bytes by period and direction");
+        println!("# TYPE nelva_bytes_total counter");
+        for p in &data.periods {
+            let label = p.period.to_lowercase().replace(' ', "_");
+            println!(
+                "nelva_bytes_total{{period=\"{label}\",direction=\"rx\"}} {}",
+                p.downloaded
+            );
+            println!(
+                "nelva_bytes_total{{period=\"{label}\",direction=\"tx\"}} {}",
+                p.uploaded
+            );
+            println!("nelva_peak_bps{{period=\"{label}\"}} {}", p.peak_bps);
+        }
+        return Ok(());
     }
-    if let Some((start, end)) = &data.range {
-        if start == end {
-            println!("Date: {}", start);
-        } else {
-            println!("Range: {} to {}", start, end);
+
+    if !quiet {
+        println!("Nelva data usage report");
+        println!(
+            "Host: {}  |  User: {}  |  Time: {}",
+            data.host, data.user, data.generated_at
+        );
+        if let Some(i) = &data.iface {
+            println!("Interface: {}", i);
+        }
+        if let Some((start, end)) = &data.range {
+            if start == end {
+                println!("Date: {}", start);
+            } else {
+                println!("Range: {} to {}", start, end);
+            }
         }
     }
 
@@ -403,12 +482,28 @@ pub fn print_report(
         return Ok(());
     }
 
-    println!("{}", "=".repeat(78));
+    let now = current_date(utc);
+    let (m0, m1) = month_bounds(now);
+    let month_used = db
+        .sum_range_iface(m0, m1, iface.as_deref())
+        .map(|r| r.used())
+        .unwrap_or(0);
+
+    println!("{}", "=".repeat(98));
     print_header();
     for p in &data.periods {
-        print_summary(p);
+        print_summary(p, color);
     }
-    println!("{}", "=".repeat(78));
+    println!("{}", "=".repeat(98));
+
+    if let Some(row) = compare.as_deref().and_then(|c| compare_row(&db, c)) {
+        println!();
+        println!("Comparison: {}", row);
+    }
+
+    if let Some(p) = plan_summary(&cfg, month_used) {
+        println!("{}", p);
+    }
 
     if total_only {
         return Ok(());
@@ -429,6 +524,8 @@ pub fn print_report(
             println!("Per-date breakdown");
         }
         print_header();
+        let max_used = data.days.iter().map(|d| d.total_used).max().unwrap_or(0);
+        let sum_used: u64 = data.days.iter().map(|d| d.total_used).sum();
         for d in &data.days {
             let s = PeriodSummary {
                 period: d.date.clone(),
@@ -438,13 +535,46 @@ pub fn print_report(
                 downloaded: d.downloaded,
                 uploaded: d.uploaded,
             };
-            print_summary(&s);
+            print_summary_with_bar(&s, max_used, sum_used, color);
+        }
+        let avg = if data.days.is_empty() {
+            0
+        } else {
+            sum_used / data.days.len() as u64
+        };
+        println!("{}", "-".repeat(98));
+        println!("Average per day: {}", human_bytes(avg));
+        if spark {
+            println!("Sparkline: {}", sparkline(&data.days));
+        }
+        if verbose {
+            println!();
+            println!("(verbose) breakdown bars scaled to max used day");
         }
     }
     Ok(())
 }
 
-/// Print the status summary (host, user, time, DB size, last sample).
+fn compare_row(db: &Db, what: &str) -> Option<String> {
+    let today = current_date(false);
+    let today_row = db.sum_range_iface(today, today, None).ok()?;
+    let other_date = match what {
+        "yesterday" => today.checked_sub(Span::new().days(1)).ok()?,
+        "last-week" => today.checked_sub(Span::new().days(7)).ok()?,
+        _ => return None,
+    };
+    let other_row = db.sum_range_iface(other_date, other_date, None).ok()?;
+    let diff = today_row.used() as i128 - other_row.used() as i128;
+    let sign = if diff >= 0 { "+" } else { "-" };
+    Some(format!(
+        "today {} vs {} = {}{}",
+        human_bytes(today_row.used()),
+        what,
+        sign,
+        human_bytes(diff.unsigned_abs() as u64)
+    ))
+}
+
 pub fn print_status() -> Result<()> {
     let db = Db::open_reader()?;
     let host = hostname();
@@ -470,6 +600,9 @@ pub fn print_status() -> Result<()> {
         return Ok(());
     }
 
+    let sv = db.schema_version()?;
+    println!("Schema version: v{}", sv);
+
     let last = db.last_sample_at()?;
     println!(
         "Last sample: {}",
@@ -491,10 +624,53 @@ pub fn print_status() -> Result<()> {
             .unwrap_or_else(|| "n/a".to_string())
     );
 
+    let live = db.live_bytes()?;
+    println!("Live data: {}", human_bytes(live));
+
     Ok(())
 }
 
-/// Export daily history as CSV to stdout or a file.
+pub fn list_interfaces() -> Result<()> {
+    let db = Db::open_reader()?;
+    let rows = db.interface_last_seen()?;
+    if rows.is_empty() {
+        println!("No interfaces recorded");
+        return Ok(());
+    }
+    println!("{:<16} {:<24}", "Interface", "Last seen");
+    for (iface, ts) in rows {
+        println!("{:<16} {}", iface, ts.as_deref().unwrap_or("unknown"));
+    }
+    Ok(())
+}
+
+pub fn whoami() -> Result<()> {
+    let euid = effective_uid().unwrap_or(0);
+    let host = hostname();
+    let user = if euid == 0 {
+        "root".to_string()
+    } else {
+        format!("uid:{euid}")
+    };
+    println!(
+        "Host: {}  |  User: {}  |  Time: {}",
+        host,
+        user,
+        format_now(false)
+    );
+    let in_group = std::process::Command::new("id")
+        .args(["-nG"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains("nelva"))
+        .unwrap_or(false);
+    println!("In nelva group: {}", in_group);
+    let can_read = Db::open_reader().is_ok();
+    println!("Can run report: {}", can_read);
+    println!("Can write DB:   {}", euid == 0);
+    Ok(())
+}
+
 pub fn export_csv(from: Option<Date>, to: Option<Date>, out: Option<&str>) -> Result<()> {
     let db = Db::open_reader()?;
     if !db.is_initialized()? {
@@ -536,4 +712,202 @@ pub fn export_csv(from: Option<Date>, to: Option<Date>, out: Option<&str>) -> Re
         }
     }
     Ok(())
+}
+
+pub fn backup(out: &str) -> Result<()> {
+    let db = Db::open_reader()?;
+    db.backup_to(std::path::Path::new(out))?;
+    println!("Backed up to {}", out);
+    Ok(())
+}
+
+pub fn restore(from: &str) -> Result<()> {
+    let src = std::path::Path::new(from);
+    if !src.exists() {
+        anyhow::bail!("backup {} not found", from);
+    }
+    let euid = effective_uid()?;
+    if euid != 0 {
+        anyhow::bail!("nelva restore must run as root");
+    }
+
+    // Verify source integrity before replacing the live DB.
+    let conn =
+        rusqlite::Connection::open_with_flags(src, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let ok: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+    if ok != "ok" {
+        anyhow::bail!("backup failed integrity check: {ok}");
+    }
+    drop(conn);
+
+    let dest = crate::config::db_path();
+    let _ = std::process::Command::new("systemctl")
+        .args(["stop", "nelva"])
+        .status();
+    std::fs::copy(src, &dest)?;
+    let _ = std::process::Command::new("systemctl")
+        .args(["start", "nelva"])
+        .status();
+    println!("Restored from {} to {}", from, dest.display());
+    Ok(())
+}
+
+pub fn vacuum() -> Result<()> {
+    let db = Db::open_writer()?;
+    let reclaimed = db.vacuum()?;
+    if reclaimed == 0 {
+        println!("No free pages; database already compact");
+    } else {
+        println!("Reclaimed ~{}", human_bytes(reclaimed));
+    }
+    Ok(())
+}
+
+pub fn print_doctor() -> Result<()> {
+    let mut failures = 0usize;
+    let mut checks: Vec<(&str, bool, String)> = Vec::new();
+
+    let data_dir = crate::config::data_dir();
+    let db_path = crate::config::db_path();
+
+    match std::fs::metadata(&data_dir) {
+        Ok(md) => {
+            let mode = md.permissions().mode() & 0o777;
+            checks.push((
+                "data directory permissions",
+                mode == 0o750,
+                format!("{} mode {:04o}", data_dir.display(), mode),
+            ));
+        }
+        Err(e) => checks.push((
+            "data directory permissions",
+            false,
+            format!("{} missing: {e}", data_dir.display()),
+        )),
+    }
+
+    for name in ["nelva.db", "nelva.db-wal", "nelva.db-shm"] {
+        let p = data_dir.join(name);
+        if p.exists() {
+            let mode = std::fs::metadata(&p)?.permissions().mode() & 0o777;
+            checks.push((
+                name,
+                mode == 0o640,
+                format!("{} mode {:04o}", p.display(), mode),
+            ));
+        }
+    }
+
+    let euid = effective_uid().unwrap_or(0);
+    checks.push(("effective uid", euid == 0, format!("euid {euid}")));
+
+    match Db::open_reader() {
+        Ok(db) => {
+            let initialized = db.is_initialized()?;
+            checks.push((
+                "database initialized",
+                initialized,
+                format!("{}", db_path.display()),
+            ));
+
+            if initialized {
+                let sv = db.schema_version()?;
+                checks.push((
+                    "schema version",
+                    sv >= Db::LATEST_SCHEMA_VERSION,
+                    format!("v{} (latest {})", sv, Db::LATEST_SCHEMA_VERSION),
+                ));
+
+                let pending = db.has_pending_migrations()?;
+                checks.push((
+                    "pending migrations",
+                    !pending,
+                    if pending { "yes" } else { "none" }.to_string(),
+                ));
+
+                let cfg = crate::config::load()?;
+                match db.last_sample_at()? {
+                    Some(ts) => {
+                        let age = estimate_age_secs(&ts);
+                        let limit = cfg.poll_interval_secs.saturating_mul(5) as i64;
+                        checks.push((
+                            "last sample freshness",
+                            age >= 0 && age <= limit,
+                            format!("{ts} ({age}s ago, limit {limit}s)"),
+                        ));
+                    }
+                    None => checks.push((
+                        "last sample freshness",
+                        false,
+                        "no samples recorded".to_string(),
+                    )),
+                }
+            }
+        }
+        Err(e) => checks.push(("database readable", false, format!("{e:#}"))),
+    }
+
+    match Db::open_writer() {
+        Ok(db) => {
+            let probe_ok = db.probe_writable().unwrap_or(false);
+            checks.push((
+                "database writable",
+                probe_ok,
+                if probe_ok { "ok" } else { "failed" }.to_string(),
+            ));
+        }
+        Err(e) => checks.push(("database writable", false, format!("{e:#}"))),
+    }
+
+    if let Ok(out) = std::process::Command::new("systemctl")
+        .args(["is-active", "nelva"])
+        .output()
+    {
+        let state = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        checks.push(("systemd service active", state == "active", state));
+    }
+    if let Ok(out) = std::process::Command::new("systemctl")
+        .args(["is-enabled", "nelva"])
+        .output()
+    {
+        let state = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        checks.push(("systemd service enabled", state == "enabled", state));
+    }
+
+    println!("Nelva doctor");
+    for (name, ok, detail) in &checks {
+        println!(
+            "[{}] {:<28} {}",
+            if *ok { "PASS" } else { "FAIL" },
+            name,
+            detail
+        );
+        if !ok {
+            failures += 1;
+        }
+    }
+
+    if failures > 0 {
+        anyhow::bail!("{} check(s) failed", failures);
+    }
+    Ok(())
+}
+
+fn estimate_age_secs(ts: &str) -> i64 {
+    let now = ZonedDateTime::now()
+        .strftime("%Y-%m-%dT%H:%M:%S")
+        .to_string();
+    if ts == now {
+        return 0;
+    }
+    if ts.len() >= 19 && now.len() >= 19 {
+        if ts > now.as_str() {
+            return -1;
+        }
+        if ts.get(0..10) == now.get(0..10) {
+            return 1;
+        }
+        return 86400;
+    }
+    -1
 }

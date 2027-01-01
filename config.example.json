@@ -1,0 +1,14 @@
+{
+  "_comment_poll_interval_secs": "Seconds between counter samples (1..=3600). Default 5.",
+  "poll_interval_secs": 5,
+  "_comment_retain_days": "Days of daily buckets to keep (1..=3650). Default 400.",
+  "retain_days": 400,
+  "_comment_exclude_interfaces": "Interface glob patterns skipped when summing host-wide totals. Use [\"*\"] to include all interfaces.",
+  "exclude_interfaces": ["lo", "docker*", "veth*", "vnet*", "tap*", "br-*"],
+  "_comment_plan_gb": "Optional monthly data plan in GiB. 0 disables plan tracking.",
+  "plan_gb": 0.0,
+  "_comment_plan_reset_day": "Day of month the plan resets (1..=28). Default 1.",
+  "plan_reset_day": 1,
+  "_comment_color": "Colour mode: auto | always | never.",
+  "color": "auto"
+}

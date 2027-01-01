@@ -1,231 +1,103 @@
-# Nelva TODO
+# Nelva v0.0.3 TODO
 
-- Current Version: 0.0.1
-- Target Release: 0.0.2
-- Status: Active development for v0.0.2
-
----
-
-## 1. Security — Semgrep Findings
-
-Semgrep has flagged issues in the repository. Fix or triage all findings before releasing v0.0.2.
-
-- [x] Run Semgrep locally and capture the full report:
-      semgrep scan --config auto .
-- [x] Run Semgrep with Rust-specific rules:
-      semgrep scan --config p/rust .
-- [x] Run Semgrep for secrets:
-      semgrep scan --config p/secrets .
-- [x] Run cargo audit and cargo deny check (already wired into cargo make ci):
-      cargo make audit
-      cargo make deny
-- [x] Triage each finding and record the outcome:
-  - [x] Fixed in code
-  - [x] False positive — add an inline semgrepignore comment with a reason
-  - [x] Accepted risk — document in SECURITY.md
-- [x] Commit the Semgrep configuration (.semgrep.yml or semgrep.yml) so CI uses the same ruleset.
-- [x] Add a Semgrep job to CI (see section 6 below).
-
-### Common findings to expect and how to handle them
-
-- rust.lang.security.unsafe-usage on libc::geteuid — safe and required to check root; add a comment explaining why.
-- rust.lang.security.command-injection in Makefile.toml scripts — these run as root; keep NELVA_GROUP and NELVA_DATA_DIR values fixed in [env] and never accept them from a user argument.
-- generic.secrets.security.detected-private-key — check nelva.jpg, LICENSE, SECURITY.md for accidental embedded secrets.
-- SQL rules on rusqlite — Nelva already uses params![] and ?1 bindings everywhere; confirm and mark as false positive if flagged.
-- Path traversal — NELVA_DATA_DIR env var and config.json path handling; verify no user input is joined into paths without validation.
+- Target Release: 0.0.3
+- Status: Active development
 
 ---
 
-## 2. New Feature — Query Specific Date or Range
+## 1. Interface Exclusion Defaults
 
-Allow users to check stats for a single date or an arbitrary date range.
+- [x] Exclude virtual/loopback interfaces by default (`lo`, `docker*`, `veth*`, `vnet*`, `tap*`, `br-*`) to avoid double-counting on VM and container hosts.
+- [x] Add `exclude_interfaces` list to `config.json`.
+- [x] Add `--iface-all` flag to opt back in to summing all interfaces.
+- [x] Apply exclusion in `monitor::snapshot()` and in the service loop.
+- [x] Update `SECURITY.md` and `README.md` to note the exclusion defaults and double-counting behavior.
 
-### CLI design
+## 2. Schema Versioning
 
-Extend nelva report with optional flags:
+- [x] Add `schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)` table in `migrate()`.
+- [x] Record each migration step with its version number and timestamp.
+- [x] Guard each migration step by checking the current `schema_version` before running it.
+- [x] Write a migration test that starts from an older schema without `peak_rx_at` / `peak_tx_at` and verifies it upgrades cleanly.
 
-    nelva report                          current default view
-    nelva report --date YYYY-MM-DD        single date
-    nelva report --from YYYY-MM-DD --to YYYY-MM-DD
-    nelva report --from YYYY-MM-DD        from date to today
-    nelva report --to YYYY-MM-DD          earliest recorded date to date
+## 3. `nelva doctor`
 
-### Tasks
+- [x] Add `Doctor` subcommand.
+- [x] Check `/var/lib/nelva` exists with mode `0750 root:nelva`.
+- [x] Check `nelva.db`, `nelva.db-wal`, `nelva.db-shm` are `0640 root:nelva`.
+- [x] Check `nelva.service` is enabled and active (via `systemctl is-active` / `is-enabled`, non-fatal if systemd unavailable).
+- [x] Check database is writable by the service user.
+- [x] Check last sample timestamp is newer than `poll_interval_secs * 5`.
+- [x] Check for pending schema migrations.
+- [x] Print PASS/FAIL per check with a summary line.
+- [x] Exit non-zero if any check fails.
 
-- [x] Add --date, --from, --to to the Report subcommand in src/main.rs using clap.
-- [x] Validate all dates strictly (format YYYY-MM-DD, reject future dates unless required).
-- [x] Ensure --from is not greater than --to; print a clear error if so.
-- [x] Add Db::sum_range usage for the custom range (already exists, no new SQL needed).
-- [x] Add Db::list_days_range(from, to) to list rows in a range for the breakdown table.
-- [x] Handle empty results gracefully: "No data recorded for this range."
-- [x] Ensure the default report (no flags) is unchanged.
+## 4. Rate-Limited Warnings
 
-### Example
+- [x] Add a small helper in `service.rs` that deduplicates repeated `warn!` messages by key and logs at most once per minute.
+- [x] Apply it to `snapshot failed` and `db write failed` messages.
+- [x] Log the suppressed count when the window expires.
 
-    $ nelva report --date 2026-12-25
-    Nelva report for 2026-12-25 (generated 2026-12-27 14:22:05 SAST)
-    Peak BW: 12.40 MB/s at 2026-12-25 19:14:02
-    Total Used: 1.82 GB
-    Downloaded: 1.31 GB
-    Uploaded:   0.51 GB
+## 5. Operational Commands
 
----
+- [x] `nelva backup --out PATH`: run `VACUUM INTO` to produce a consistent copy while the service is running.
+- [x] `nelva restore --from PATH`: stop the service, replace the DB, restart. Requires root. Verify the source file integrity before replacing.
+- [x] `nelva vacuum`: run `VACUUM` when free pages exceed a threshold; print reclaimed size.
+- [x] `nelva whoami`: print current user, whether in the `nelva` group, whether report is possible, and whether DB write is possible.
+- [x] `nelva list-interfaces`: print recorded interfaces with last-seen timestamps.
 
-## 3. New Feature — Show Date and Time in CLI Output
+## 6. Reporting Polish
 
-Every nelva command should print a timestamp header so users know when the report was generated.
+- [x] Time shortcuts on `report`: `--today`, `--yesterday`, `--week`, `--last-week`, `--month`, `--last-month`, `--year`.
+- [x] Reject conflicting shortcuts (e.g. `--today` with `--from`).
+- [x] Terminal bar chart next to each breakdown row, scaled to the max in the displayed range.
+- [x] `nelva report --spark`: 30-day inline sparkline.
+- [x] `nelva report --prometheus`: Prometheus textfile exporter format.
+- [x] `nelva report --compare yesterday|last-week`: show delta vs the comparison period.
+- [x] Percentages and averages: avg/day for range, share of total for each day.
+- [x] Optional data plan tracking: `plan_gb` and `plan_reset_day` in config; show remaining in report.
+- [x] `--quiet` and `--verbose` flags on `report`.
+- [x] Colour output on TTYs, respecting `NO_COLOR`.
+- [x] `--pager` option to pipe through `less -R` when stdout is a TTY.
 
-### Tasks
+## 7. Configuration
 
-- [x] Add a timestamp header to nelva report:
+- [x] Ship `config.example.json` with all fields and comments-as-`_comment` keys.
+- [x] Write a commented template on first run (`.jsonc` or documented `_comment` fields).
+- [x] Document each field in README and `man/nelva.1`.
+- [x] Validate `plan_gb` and `plan_reset_day` bounds if present.
 
-      Nelva data usage report
-      Generated: 2026-12-27 14:22:05 SAST
+## 8. Testing and Quality
 
-- [x] Use jiff::Local::now() formatted with %Y-%m-%d %H:%M:%S %Z.
-- [x] Add a --utc flag to print times in UTC instead of local time.
-- [x] Include the hostname and euid in the header for multi-user visibility:
+- [x] Integration tests using a temp `NELVA_DATA_DIR`: write samples, assert report output, assert JSON schema.
+- [x] Fuzz target for `parse_date`.
+- [x] Property test for `sum_range(a, c) == sum_range(a, b) + sum_range(b+1, c)`.
+- [x] `criterion` benchmarks for `sum_range_iface`, `build_report`, `add_sample`.
+- [x] `cargo-llvm-cov` coverage in CI with a badge in README.
+- [x] `cargo clippy --all-targets -- -D warnings` passes with zero warnings.
+- [x] `cargo fmt --all -- --check` passes.
 
-      Host: fedora  |  User: root  |  Time: 2026-12-27 14:22:05 SAST
+## 9. Documentation
 
-- [x] Print the same timestamp on nelva path and nelva run startup log.
+- [x] `CONTRIBUTING.md`.
+- [x] `CODE_OF_CONDUCT.md`.
+- [x] `.github/ISSUE_TEMPLATE/bug.md` and `feature.md`.
+- [x] `.github/PULL_REQUEST_TEMPLATE.md`.
+- [x] FAQ in README: "Why is my total higher than my ISP says?".
+- [x] Update `README.md` for new flags, subcommands, exclusion defaults, and plan tracking.
+- [x] Update `man/nelva.1` with every new flag and subcommand.
+- [x] Update `SECURITY.md` if any new commands change the privilege model (`backup`, `restore`, `vacuum`).
+- [x] Optional `docs/` mdbook site covering quick start, configuration, threat model, FAQ.
 
----
+## 10. Release Checklist
 
-## 4. New Feature — Display Peak Bandwidth Date and Time
-
-Currently peak_rx_bps and peak_tx_bps are stored per day with no timestamp. Add the timestamp of the peak so users know when it happened.
-
-### Database schema change
-
-    ALTER TABLE daily_usage
-        ADD COLUMN peak_rx_at TEXT;
-    ALTER TABLE daily_usage
-        ADD COLUMN peak_tx_at TEXT;
-
-### Tasks
-
-- [x] Migrate daily_usage schema to include peak_rx_at and peak_tx_at (nullable, ISO-8601 local time).
-- [x] Migrate existing databases cleanly (the migrate() function should check PRAGMA table_info and ALTER TABLE if missing).
-- [x] Update Db::add_sample to accept the peak timestamp and use CASE WHEN excluded.peak_rx_bps > peak_rx_bps THEN excluded.peak_rx_at ELSE peak_rx_at END so the timestamp only updates when a new peak is set.
-- [x] Update DayRow to carry peak_rx_at: Option<String> and peak_tx_at: Option<String>.
-- [x] Update sum_range to select the timestamp of whichever row holds the maximum peak.
-- [x] Add a peak_bps_at() helper on DayRow that returns the timestamp of the larger peak.
-- [x] Display the timestamp in the report beside Peak BW:
-
-      Peak BW: 20.48 KB/s at 2026-12-27 14:15:32
-
-- [x] Update SECURITY.md "Known Limitations" to reflect that peaks are now timestamped (still averaged over a poll window).
-
----
-
-## 5. Recommended Additional Features
-
-These are not required for v0.0.2 but are recommended for a strong release.
-
-### High value, low effort
-
-- [x] --json output mode for nelva report — machine-readable, useful for dashboards and scripts:
-
-      nelva report --json
-
-- [x] --csv output mode for the per-date breakdown — easy import into spreadsheets.
-- [x] nelva status subcommand — prints service uptime, last sample time, interface list, and DB file size.
-- [x] nelva export --from A --to B --out file.csv — export history.
-- [x] nelva prune --days N subcommand — manual prune outside the hourly task.
-- [x] --total-only / --no-breakdown flag for a compact single-table view on small terminals.
-
-### Medium value
-
-- [x] Interface filter: --iface eth0 to report only one interface, and store per-interface rows in a new table interface_usage(date, iface, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps, peak_rx_at, peak_tx_at).
-- [x] Add a --top N option to per-date breakdown to show the N highest-usage days.
-- [x] Add a --since alias for --from.
-- [x] Add shell completions (nelva completions bash|zsh|fish) using clap_complete.
-- [x] Add a nelva version subcommand that prints version, git commit, and build date.
-- [x] Default config file generation with inline JSON comments as a .jsonc-style template (document in README how to edit).
-
-### Lower value / later
-
-- [~] Per-UID attribution via nftables counters or eBPF (documented in SECURITY.md as a non-goal for 0.0.x).
-- [~] Alert thresholds: warn when daily usage exceeds a configured limit.
-- [~] Web UI / metrics endpoint (prometheus exporter).
-- [~] Cross-platform support (macOS getifaddrs, Windows GetIfTable2).
-
----
-
-## 6. Automation & CI
-
-- [x] Add a GitHub Actions workflow .github/workflows/ci.yml that runs:
-  - [x] cargo make ci (fmt-check, clippy, test, deny)
-  - [x] cargo make audit
-  - [x] semgrep scan --config auto --error
-  - [x] cargo make release
-- [x] Add a .semgrep.yml ruleset at the repository root with project-specific rules.
-- [x] Add a cargo make semgrep task to Makefile.toml that shells out to semgrep.
-- [x] Cache ~/.cargo and target/ in CI to speed up builds.
-- [x] Add a release workflow .github/workflows/release.yml that:
-  - [x] Tags v*
-  - [x] Runs cargo make dist
-  - [x] Attaches dist/nelva-0.0.2.tar.gz and its .sha256 to the GitHub release
-  - [x] Uses docs/releases/v0.0.2.md as release notes
-
----
-
-## 7. Documentation
-
-- [x] Archive RELEASE.md as docs/releases/v0.0.1.md (for the already-released v0.0.1).
-- [x] Create RELEASE.md for v0.0.2.
-- [x] Add CHANGELOG.md with an [Unreleased] section and a [0.0.1] section for the initial release.
-- [x] Update README.md:
-  - [x] Update version badge to 0.0.2
-  - [x] Add Semgrep badge
-  - [x] Add example output for --date / --from / --to
-  - [x] Add example output showing peak timestamp
-  - [x] Add "Generated" timestamp note
-- [x] Update SECURITY.md:
-  - [x] Mention Semgrep in the automation section
-  - [x] Note peak timestamps in "Known Limitations"
-- [x] Update man/nelva.1:
-  - [x] Update header version from 0.0.1 to 0.0.2
-  - [x] Document --date, --from, --to, --json, --csv, --utc
-  - [x] Update report output description to mention peak timestamp
-- [x] Ensure README.md and SECURITY.md render well on GitHub (verify the badges and table alignment).
-
----
-
-## 8. Testing
-
-- [x] Unit test Db::add_sample upsert behaviour (bytes sum, peaks max, timestamp only updates on higher peak).
-- [x] Unit test Db::sum_range for single day, full week, full month, full year, empty range.
-- [x] Unit test Db::list_days_range bounds (inclusive on both ends).
-- [x] Unit test migration from v0.0.1 schema (no peak_*_at columns) to the new schema.
-- [x] Integration test: start nelva run with NELVA_DATA_DIR=/tmp/nelva-test, wait one poll interval, run nelva report, verify output.
-- [x] Test CLI flags --date, --from, --to with malformed values (should exit with a clear error).
-- [x] Test --json output parses with jq (or serde_json in a unit test).
-
----
-
-## 9. Code Quality
-
-- [x] Remove all unwrap() / expect() from non-test code paths.
-- [x] Add #![deny(warnings)] at the crate root in main.rs or equivalent.
-- [x] Add doc comments (///) to every pub function in config, db, monitor, service, stats.
-- [x] Ensure cargo clippy --all-targets -- -D warnings passes with zero warnings.
-- [x] Ensure cargo fmt --all -- --check passes.
-
----
-
-## 10. Release Checklist — v0.0.2
-
-- [x] All Semgrep findings resolved or explicitly accepted in SECURITY.md.
-- [x] cargo make ci passes locally.
-- [x] cargo make audit and cargo make deny pass.
-- [x] Cargo.toml version bumped from 0.0.1 to 0.0.2.
-- [x] cargo make dist produces a clean dist/nelva-0.0.2.tar.gz.
-- [x] sha256sum dist/nelva-0.0.2.tar.gz > dist/nelva-0.0.2.tar.gz.sha256 generated.
-- [x] RELEASE.md archived to docs/releases/v0.0.2.md.
-- [x] CHANGELOG.md has a [0.0.2] section with today's date.
-- [x] Tag created: git tag -a v0.0.2 -m "Nelva v0.0.2".
-- [x] Tag pushed: git push origin v0.0.2.
-- [x] GitHub release published with notes, tarball, and checksum.
-- [x] Cargo.toml bumped to 0.0.3 after tagging so work can continue on v0.0.3.
+- [x] `Cargo.toml` version bumped to `0.0.3`.
+- [x] `docs/releases/v0.0.3.md` written.
+- [x] `CHANGELOG.md` has a `[0.0.3]` section with today's date.
+- [x] `cargo make ci` passes locally.
+- [x] `cargo make audit` and `cargo make deny` pass.
+- [x] `cargo make dist` produces `dist/nelva-0.0.3.tar.gz` and `.sha256`.
+- [x] Tag created: `git tag -a v0.0.3 -m "Nelva v0.0.3"`.
+- [x] Tag pushed: `git push origin v0.0.3`.
+- [x] GitHub release published by `release.yml`.
+- [x] `Cargo.toml` bumped to `0.0.4` after tagging.

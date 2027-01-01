@@ -1,4 +1,4 @@
-.TH NELVA 1 "December 30, 2026" "nelva 0.0.2" "User Commands"
+.TH NELVA 1 "January 2, 2027" "nelva 0.0.3" "User Commands"
 .SH NAME
 nelva \- system-wide bandwidth monitoring service
 .SH SYNOPSIS
@@ -13,41 +13,64 @@ It reads cumulative byte counters from
 .I /sys/class/net/*/statistics/
 for all non-loopback interfaces, computes the byte delta and instantaneous rate
 on each poll interval, and upserts the result into today's row in the database.
-Because the kernel counters are host-wide, traffic from all accounts and processes
-on the machine is accounted for.
 .PP
-Each daily row records:
-.BR peak\ bandwidth
-(and the time the peak occurred),
-.BR total\ data\ used ,
-.BR total\ downloads ,
-and
-.BR total\ uploads .
+Interfaces matching patterns in the
+.B exclude_interfaces
+config field are skipped by default to avoid double-counting on hosts that run
+VMs or containers. Set
+.B exclude_interfaces
+to
+.B ["*"]
+to disable exclusions.
 .SH COMMANDS
 .TP
 .B run
-Run the monitor in the foreground. This is the command invoked by the systemd
-unit. It must be executed as root (euid 0) and refuses to start otherwise.
-Logs a startup header with hostname, effective UID, and timestamp.
+Run the monitor in the foreground. Invoked by systemd. Must be executed as root
+(euid 0). Logs a startup header with hostname, effective UID, and timestamp.
 .TP
 .B report
-Open the SQLite database in read-only mode and print a usage report.
-By default displays Today, Last 7 days, This week, This month, and This year,
-followed by a per-date breakdown of the most recent 30 days.
-Each row shows Peak BW (with the time of day the peak occurred), Used, Download,
-and Upload.
-Supports date and range filters, JSON and CSV output, interface filtering, and
-top-N filtering. Requires read access to the database (members of the
-.B nelva
-group).
+Open the SQLite database read-only and print a usage report.
+Shows Today, Last 7 days, This week, This month, This year, and a per-date
+breakdown of the most recent 30 days. Each row shows Peak BW (with the time of
+day the peak occurred), Used, Download, Upload, a usage bar, and share percentage.
+Supports date/range filters, shortcuts, JSON/CSV/Prometheus output, interface
+filtering, and top-N.
 .TP
 .B path
-Print the data directory, SQLite database file, and configuration file locations.
-Prints the host, user, and timestamp header.
+Print the data directory, SQLite database file, and configuration file locations,
+with a host/user/time header.
 .TP
 .B status
-Print service status and database summary: database path and size, last sample
-timestamp, list of recorded interfaces, and earliest recorded date.
+Print service status and database summary: DB path and size, schema version, last
+sample timestamp, recorded interfaces, earliest date, and live data bytes.
+.TP
+.B doctor
+Run self-checks: data directory permissions (0750), DB file permissions (0640),
+effective UID, DB readability/writability, schema version, pending migrations,
+last-sample freshness, and systemd service active/enabled state. Prints PASS/FAIL
+per check and exits non-zero on any failure.
+.TP
+.B list-interfaces
+List recorded interfaces with last-seen timestamps.
+.TP
+.B whoami
+Show host, effective user, whether the user is in the
+.B nelva
+group, whether report is possible, and whether DB write is possible.
+.TP
+.B backup
+Run
+.B VACUUM INTO
+to produce a consistent backup.
+.TP
+.B restore
+Stop the service, verify the backup integrity, replace the live database, restart
+the service. Requires root.
+.TP
+.B vacuum
+Run
+.B VACUUM
+when free pages exist; report reclaimed bytes.
 .TP
 .B export
 Export daily history as CSV. Accepts
@@ -62,120 +85,153 @@ is omitted.
 .B prune
 Delete rows older than
 .I N
-days from both
+days from
 .I daily_usage
 and
 .IR interface_usage .
 Requires root.
 .TP
 .B version
-Print version number, git commit hash, and build date.
+Print version, git commit hash, and build date.
 .TP
 .B completions
-Generate shell completions for
-.BR bash ,
-.BR zsh ,
-or
-.BR fish .
+Generate shell completions for bash, zsh, or fish.
 .SH REPORT OPTIONS
 .TP
 .BR \-\-date " " \fIYYYY-MM-DD\fR
-Report a single date. Cannot be combined with
-.B \-\-from
-or
-.BR \-\-to .
-Future dates are rejected.
+Report a single date. Conflicts with range and shortcut options. Future dates
+are rejected.
 .TP
 .BR \-\-from " " \fIYYYY-MM-DD\fR
 Start of a date range. Alias:
 .BR \-\-since .
-Future dates are rejected.
 .TP
 .BR \-\-to " " \fIYYYY-MM-DD\fR
 End of a date range. Defaults to today if
 .B \-\-from
 is set.
-Future dates are rejected.
 .TP
-.B \-\-since " " \fIYYYY-MM-DD\fR
-Alias for
-.BR \-\-from .
+.B \-\-today
+Shortcut for today.
+.TP
+.B \-\-yesterday
+Shortcut for yesterday.
+.TP
+.B \-\-week
+Shortcut for the current ISO week (Monday..Sunday).
+.TP
+.B \-\-last-week
+Shortcut for the previous ISO week.
+.TP
+.B \-\-month
+Shortcut for the current calendar month.
+.TP
+.B \-\-last-month
+Shortcut for the previous calendar month.
+.TP
+.B \-\-year
+Shortcut for the current calendar year.
 .TP
 .B \-\-utc
-Display generated and peak timestamps in UTC instead of local time.
+Show timestamps in UTC.
 .TP
 .B \-\-json
-Output the report as JSON instead of a human-readable table.
+Output the report as JSON.
 .TP
 .B \-\-csv
-Output the report as CSV instead of a human-readable table.
+Output the report as CSV.
+.TP
+.B \-\-prometheus
+Output as Prometheus textfile exporter format.
 .TP
 .B \-\-total-only
-Hide the per-date breakdown table and show only the period summary.
+Hide the per-date breakdown table.
 .TP
 .BR \-\-top " " \fIN\fR
 Show the
 .I N
-highest-usage days in the per-date breakdown, sorted by total bytes used.
+highest-usage days in the breakdown.
 .TP
 .BR \-\-iface " " \fIINTERFACE\fR
-Filter the report to a single interface (for example
-.BR eth0 ).
-Uses the
-.I interface_usage
-table.
+Filter to a single interface (e.g. eth0).
+.TP
+.B \-\-iface-all
+Accepted for compatibility; exclusions are configured in config.json.
+.TP
+.B \-\-spark
+Print a 30-day inline sparkline after the breakdown.
+.TP
+.BR \-\-compare " " \fIyesterday|last-week\fR
+Show today's usage compared against the chosen period.
+.TP
+.B \-\-quiet
+Suppress the report header.
+.TP
+.B \-\-verbose
+Show extra detail in the breakdown.
+.TP
+.BR \-\-color " " \fIauto|always|never\fR
+Colour output mode. Respects
+.BR NO_COLOR .
+.TP
+.B \-\-pager
+Pipe output through
+.B less \-R
+when stdout is a TTY.
 .SH EXPORT OPTIONS
 .TP
 .BR \-\-from " " \fIYYYY-MM-DD\fR
-Start date of the export range. Alias:
+Start date. Alias:
 .BR \-\-since .
-Defaults to the earliest recorded date.
+Defaults to earliest recorded date.
 .TP
 .BR \-\-to " " \fIYYYY-MM-DD\fR
-End date of the export range. Defaults to today.
+End date. Defaults to today.
 .TP
 .BR \-\-out " " \fIPATH\fR
 Write CSV to
 .IR PATH .
-If omitted, prints CSV to stdout.
+.SH BACKUP / RESTORE OPTIONS
+.TP
+.BR \-\-out " " \fIPATH\fR
+Destination path for
+.BR backup .
+.TP
+.BR \-\-from " " \fIPATH\fR
+Source path for
+.BR restore .
 .SH PRUNE OPTIONS
 .TP
 .BR \-\-days " " \fIN\fR
-Delete rows whose date is older than
+Delete rows older than
 .I N
 days before today.
 .SH GENERAL OPTIONS
 .TP
 .BR \-h ", " \-\-help
-Print a short help message and exit.
+Print help and exit.
 .TP
 .BR \-V ", " \-\-version
-Print the version number and exit.
+Print version and exit.
 .SH FILES
 .TP
 .I /var/lib/nelva/
-Data directory. Owned by
-.BR root:nelva ,
-mode 0750. Can be overridden with the
-.B NELVA_DATA_DIR
-environment variable.
+Data directory. Owned by root:nelva, mode 0750. Override with
+.BR NELVA_DATA_DIR .
 .TP
 .I /var/lib/nelva/nelva.db
-SQLite database in WAL mode. Owned by
-.BR root:nelva ,
-mode 0640.
-Contains two tables:
-.B daily_usage
+SQLite database in WAL mode. Contains
+.BR schema_version ,
+.BR daily_usage ,
 and
 .BR interface_usage .
 .TP
 .I /var/lib/nelva/config.json
-JSON configuration file. Owned by
-.BR root:nelva ,
-mode 0640.
+JSON config. Fields: poll_interval_secs, retain_days, exclude_interfaces,
+plan_gb, plan_reset_day, color.
 .TP
 .I /etc/systemd/system/nelva.service
-Systemd unit file installed by
+Systemd unit installed by
 .BR "cargo make install" .
 .TP
 .I /usr/local/bin/nelva
@@ -183,133 +239,94 @@ Installed binary.
 .TP
 .I /usr/local/share/man/man1/nelva.1
 This manual page.
-.SH DATABASE SCHEMA
-.TP
-.B daily_usage
-One row per calendar day (local time):
-.BR date ,
-.BR rx_bytes ,
-.BR tx_bytes ,
-.BR peak_rx_bps ,
-.BR peak_tx_bps ,
-.BR peak_rx_at ,
-.BR peak_tx_at .
-.TP
-.B interface_usage
-One row per day per interface, with the same columns plus
-.BR iface .
-Primary key is
-.BR (date, iface) .
-.PP
-Existing v0.0.2 databases are migrated automatically on the first service start.
 .SH ENVIRONMENT
 .TP
 .B NELVA_DATA_DIR
-Override the default data directory
-.RI ( /var/lib/nelva ).
-Useful for testing or for running nelva outside of the systemd unit.
+Override the data directory (default
+.IR /var/lib/nelva ).
+.TP
+.B NO_COLOR
+Disable colour output unless
+.B \-\-color always
+is set.
+.TP
+.B RUST_LOG
+Log level for the service (default info).
 .SH EXAMPLES
 .TP
 .B sudo systemctl enable \-\-now nelva
-Enable and start the nelva service.
+Enable and start the service.
 .TP
 .B journalctl \-u nelva \-f
-Follow the service logs.
+Follow service logs.
 .TP
-.B nelva report
-Print the default usage report (requires membership in the
-.B nelva
-group).
+.B nelva report \-\-today
+Report today.
 .TP
-.B nelva report \-\-date 2026\-12\-29
-Print the report for a single date.
+.B nelva report \-\-week \-\-spark
+Current ISO week with sparkline.
 .TP
-.B nelva report \-\-from 2026\-12\-20 \-\-to 2026\-12\-29
-Print the report for a date range.
+.B nelva report \-\-compare yesterday
+Compare today against yesterday.
 .TP
-.B nelva report \-\-since 2026\-12\-25
-Print the report from that date up to today.
+.B nelva report \-\-prometheus
+Prometheus format.
 .TP
-.B nelva report \-\-date 2026\-12\-29 \-\-json
-Print the report for a single date as JSON.
+.B nelva doctor
+Check everything.
 .TP
-.B nelva report \-\-top 10
-Show the top 10 highest-usage days.
+.B sudo nelva backup \-\-out /var/backups/nelva.db
+Backup.
 .TP
-.B nelva report \-\-iface eth0
-Filter the report to a single interface.
+.B sudo nelva restore \-\-from /var/backups/nelva.db
+Restore.
 .TP
-.B nelva export \-\-from 2026\-12\-01 \-\-to 2026\-12\-29 \-\-out history.csv
-Export daily history as CSV.
-.TP
-.B nelva status
-Show database summary and last sample timestamp.
-.TP
-.B sudo nelva prune \-\-days 30
-Delete rows older than 30 days (requires root).
-.TP
-.B nelva version
-Print detailed version information.
-.TP
-.B nelva completions bash
-Generate bash completions.
+.B sudo nelva vacuum
+Reclaim free pages.
 .SH EXIT STATUS
 .TP
 .B 0
 Success.
 .TP
 .B 1
-An error occurred (database not initialized, permission denied, invalid
-configuration, invalid date, --from after --to, etc.).
+Error (DB not initialized, permission denied, invalid date, --from after --to,
+doctor check failure, etc.).
 .SH SECURITY
-The service runs as root and uses no Linux capabilities. The systemd unit
-enables
-.BR ProtectSystem=strict ,
-.BR NoNewPrivileges=true ,
-.BR PrivateTmp=true ,
-.BR ProtectHome=true ,
-and sets
-.B CapabilityBoundingSet=
-(empty).
-All SQL uses parameter binding; nelva contains no
-.B unsafe
-blocks.
+The service runs as root with no Linux capabilities. The systemd unit enables
+ProtectSystem=strict, NoNewPrivileges, PrivateTmp, ProtectHome, and sets
+CapabilityBoundingSet= (empty). No unsafe blocks; all SQL uses parameter binding.
 .PP
 See
 .I SECURITY.md
-in the source repository for the full threat model, what nelva protects
-against, and what it does not.
+for the full threat model.
 .SH LIMITATIONS
 .TP
 .B Linux only
-Uses
-.IR /sys/class/net ,
-systemd, and Unix file permissions. Cross-platform support is deferred to
-v1.0.0.
+Uses /sys/class/net, systemd, and Unix file permissions. Cross-platform support
+is deferred to v1.0.0.
 .TP
 .B Host-wide totals only
-Kernel interface counters cannot attribute traffic to individual users or
-processes.
+Kernel counters cannot attribute traffic to users or processes.
 .TP
 .B Approximate peaks
-Peak bandwidth is the maximum average rate over a single poll window, not a
-true instantaneous peak. Timestamps mark the end of the poll window.
+Peak bandwidth is the maximum average rate over one poll window. Timestamps mark
+the end of the poll window.
 .TP
 .B Passive measurement
-Nelva does not probe the link; it cannot detect ISP-side shaping or throttling.
+Nelva reads counters; it does not probe the link.
 .TP
 .B Local time
-Dates and peak timestamps use the local timezone at the moment of recording.
-Use
+Dates and peak timestamps use local timezone. Use
 .B \-\-utc
-to display times in UTC.
+for UTC.
 .SH SEE ALSO
 .BR systemd (1),
 .BR systemctl (1),
 .BR journalctl (1),
-.BR sqlite3 (1)
+.BR sqlite3 (1),
+.BR less (1)
 .SH AUTHOR
 Written by Ntando Khanyile.
 Project home: https://github.com/Cynthefer/Nelva
 .SH COPYRIGHT
-MIT License. Copyright (c) 2025\-2026 Ntando Khanyile.
+MIT License. Copyright (c) 2025\-2027 Ntando Khanyile.

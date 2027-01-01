@@ -13,19 +13,12 @@ use crate::config;
 /// A single daily usage bucket returned from SQLite.
 #[derive(Debug, Clone)]
 pub struct DayRow {
-    /// Calendar date of the bucket (local time when recorded).
     pub date: Date,
-    /// Total bytes downloaded on that day.
     pub rx_bytes: u64,
-    /// Total bytes uploaded on that day.
     pub tx_bytes: u64,
-    /// Peak download rate observed during the day, in bytes/second.
     pub peak_rx_bps: u64,
-    /// Peak upload rate observed during the day, in bytes/second.
     pub peak_tx_bps: u64,
-    /// ISO-8601 timestamp of `peak_rx_bps`, if recorded.
     pub peak_rx_at: Option<String>,
-    /// ISO-8601 timestamp of `peak_tx_bps`, if recorded.
     pub peak_tx_at: Option<String>,
 }
 
@@ -78,6 +71,9 @@ pub struct Db {
 }
 
 impl Db {
+    /// Latest schema version this binary expects.
+    pub const LATEST_SCHEMA_VERSION: i64 = 1;
+
     /// Open the database for writing, creating schema if needed.
     pub fn open_writer() -> Result<Self> {
         Self::open(config::db_path(), true)
@@ -86,6 +82,13 @@ impl Db {
     /// Open the database read-only.
     pub fn open_reader() -> Result<Self> {
         Self::open(config::db_path(), false)
+    }
+
+    /// Open a database at an explicit path (used by tests).
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub(crate) fn open_at(path: PathBuf, writable: bool) -> Result<Self> {
+        Self::open(path, writable)
     }
 
     fn open(path: PathBuf, writable: bool) -> Result<Self> {
@@ -122,6 +125,10 @@ impl Db {
     fn migrate(&self) -> Result<()> {
         self.conn.execute_batch(
             r#"
+            CREATE TABLE IF NOT EXISTS schema_version (
+                version    INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS daily_usage (
                 date        TEXT PRIMARY KEY NOT NULL,
                 rx_bytes    INTEGER NOT NULL DEFAULT 0,
@@ -145,15 +152,47 @@ impl Db {
             "#,
         )?;
 
-        if !self.has_column("daily_usage", "peak_rx_at")? {
-            self.conn
-                .execute("ALTER TABLE daily_usage ADD COLUMN peak_rx_at TEXT", [])?;
+        let now = ZonedDateTime::now()
+            .strftime("%Y-%m-%dT%H:%M:%S")
+            .to_string();
+
+        // Migration 1: add peak_*_at columns if missing.
+        if self.schema_version()? < 1 {
+            if !self.has_column("daily_usage", "peak_rx_at")? {
+                self.conn
+                    .execute("ALTER TABLE daily_usage ADD COLUMN peak_rx_at TEXT", [])?;
+            }
+            if !self.has_column("daily_usage", "peak_tx_at")? {
+                self.conn
+                    .execute("ALTER TABLE daily_usage ADD COLUMN peak_tx_at TEXT", [])?;
+            }
+            self.record_version(1, &now)?;
         }
-        if !self.has_column("daily_usage", "peak_tx_at")? {
-            self.conn
-                .execute("ALTER TABLE daily_usage ADD COLUMN peak_tx_at TEXT", [])?;
-        }
+
         Ok(())
+    }
+
+    fn record_version(&self, version: i64, applied_at: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (?1, ?2)",
+            params![version, applied_at],
+        )?;
+        Ok(())
+    }
+
+    /// Highest applied schema version, or 0 if none.
+    pub fn schema_version(&self) -> Result<i64> {
+        let v: Option<i64> = self
+            .conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .optional()?
+            .flatten();
+        Ok(v.unwrap_or(0))
+    }
+
+    /// Return true if the DB is behind `LATEST_SCHEMA_VERSION`.
+    pub fn has_pending_migrations(&self) -> Result<bool> {
+        Ok(self.schema_version()? < Self::LATEST_SCHEMA_VERSION)
     }
 
     fn has_column(&self, table: &str, column: &str) -> Result<bool> {
@@ -196,7 +235,22 @@ impl Db {
         Ok(())
     }
 
-    /// Upsert a per-interface sample into `interface_usage`.
+    /// Insert and delete a probe row to verify writer access.
+    pub fn probe_writable(&self) -> Result<bool> {
+        if !self.writable {
+            return Ok(false);
+        }
+        self.conn.execute(
+            "INSERT OR REPLACE INTO daily_usage \
+             (date, rx_bytes, tx_bytes, peak_rx_bps, peak_tx_bps) \
+             VALUES ('1970-01-01', 0, 0, 0, 0)",
+            [],
+        )?;
+        self.conn
+            .execute("DELETE FROM daily_usage WHERE date = '1970-01-01'", [])?;
+        Ok(true)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn add_interface_sample(
         &self,
@@ -247,7 +301,6 @@ impl Db {
         Ok(())
     }
 
-    /// Upsert a host-wide sample into `daily_usage`.
     pub fn add_sample(
         &self,
         date: Date,
@@ -295,8 +348,6 @@ impl Db {
         Ok(())
     }
 
-    /// Delete rows older than `retain_days` from both tables.
-    /// Returns the number of rows removed from `daily_usage`.
     pub fn prune(&self, retain_days: u32) -> Result<u64> {
         if !self.writable {
             anyhow::bail!("db handle is read-only");
@@ -316,7 +367,6 @@ impl Db {
         Ok(n as u64)
     }
 
-    /// Aggregate usage over a date range, optionally filtered by interface.
     pub fn sum_range_iface(&self, from: Date, to: Date, iface: Option<&str>) -> Result<DayRow> {
         let from_s = from.strftime("%Y-%m-%d").to_string();
         let to_s = to.strftime("%Y-%m-%d").to_string();
@@ -437,7 +487,6 @@ impl Db {
         Ok(row)
     }
 
-    /// List daily rows in a date range, newest first.
     pub fn list_days_range(&self, from: Date, to: Date) -> Result<Vec<DayRow>> {
         let from_s = from.strftime("%Y-%m-%d").to_string();
         let to_s = to.strftime("%Y-%m-%d").to_string();
@@ -461,7 +510,6 @@ impl Db {
         Ok(rows)
     }
 
-    /// List the most recent `limit` daily rows, newest first.
     pub fn list_days(&self, limit: Option<u32>) -> Result<Vec<DayRow>> {
         let with_peak = self.has_peak_at()?;
         let select_cols = if with_peak {
@@ -487,7 +535,6 @@ impl Db {
         Ok(rows)
     }
 
-    /// Return the top `n` days by total bytes used.
     pub fn top_days(&self, n: u32) -> Result<Vec<DayRow>> {
         let with_peak = self.has_peak_at()?;
         let select_cols = if with_peak {
@@ -506,7 +553,6 @@ impl Db {
         Ok(rows)
     }
 
-    /// Return the most recent sample timestamp, or `None` if no data exists.
     pub fn last_sample_at(&self) -> Result<Option<String>> {
         if !self.has_peak_at()? {
             return Ok(None);
@@ -530,7 +576,6 @@ impl Db {
         Ok(s)
     }
 
-    /// Return the distinct interface names recorded in `interface_usage`.
     pub fn known_interfaces(&self) -> Result<Vec<String>> {
         if !self.has_interface_table()? {
             return Ok(vec![]);
@@ -544,7 +589,29 @@ impl Db {
         Ok(rows)
     }
 
-    /// Return the earliest recorded date, or `None` if the table is empty.
+    pub fn interface_last_seen(&self) -> Result<Vec<(String, Option<String>)>> {
+        if !self.has_interface_table()? {
+            return Ok(vec![]);
+        }
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT iface,
+                   MAX(COALESCE(peak_rx_at, ''), COALESCE(peak_tx_at, '')) AS last_seen
+            FROM interface_usage
+            GROUP BY iface
+            ORDER BY iface
+            "#,
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let iface: String = r.get(0)?;
+                let ts: String = r.get(1)?;
+                Ok((iface, if ts.is_empty() { None } else { Some(ts) }))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn earliest_date(&self) -> Result<Option<Date>> {
         let s: Option<String> = self
             .conn
@@ -560,7 +627,6 @@ impl Db {
         }
     }
 
-    /// Return `true` if the `daily_usage` table exists.
     pub fn is_initialized(&self) -> Result<bool> {
         let n: Option<i64> = self
             .conn
@@ -572,5 +638,90 @@ impl Db {
             )
             .optional()?;
         Ok(n.unwrap_or(0) > 0)
+    }
+
+    /// Estimate live bytes (page_count - freelist_count) * page_size.
+    pub fn live_bytes(&self) -> Result<u64> {
+        let page_count: i64 = self.conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+        let page_size: i64 = self.conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+        let free: i64 = self
+            .conn
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+        let live_pages = page_count.saturating_sub(free);
+        Ok((live_pages.max(0) as u64) * (page_size.max(0) as u64))
+    }
+
+    /// Run `VACUUM` when free pages exist; returns reclaimed bytes estimate.
+    pub fn vacuum(&self) -> Result<u64> {
+        if !self.writable {
+            anyhow::bail!("db handle is read-only");
+        }
+        let free: i64 = self
+            .conn
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+        if free <= 0 {
+            return Ok(0);
+        }
+        let before = self.live_bytes()?;
+        self.conn.execute_batch("VACUUM")?;
+        let after = self.live_bytes()?;
+        Ok(before.saturating_sub(after))
+    }
+
+    /// Produce a consistent backup at `dest` using `VACUUM INTO`.
+    pub fn backup_to(&self, dest: &std::path::Path) -> Result<()> {
+        let dest_s = dest
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("destination path is not valid UTF-8"))?;
+        let escaped = dest_s.replace('\'', "''");
+        self.conn
+            .execute_batch(&format!("VACUUM INTO '{escaped}'"))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn tmp_db(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nelva-test-{name}"));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("nelva.db");
+        let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_file(dir.join("nelva.db-wal"));
+        let _ = std::fs::remove_file(dir.join("nelva.db-shm"));
+        p
+    }
+
+    #[test]
+    fn migrates_from_v001_schema() {
+        let path = tmp_db("v001");
+        // Build an old schema without peak_*_at columns.
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE daily_usage (
+                    date        TEXT PRIMARY KEY NOT NULL,
+                    rx_bytes    INTEGER NOT NULL DEFAULT 0,
+                    tx_bytes    INTEGER NOT NULL DEFAULT 0,
+                    peak_rx_bps INTEGER NOT NULL DEFAULT 0,
+                    peak_tx_bps INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO daily_usage VALUES ('2025-12-01', 100, 200, 10, 20);
+                "#,
+            )
+            .unwrap();
+        }
+        // Now open as writer — migrate() should add the missing columns.
+        let db = Db::open_at(path.clone(), true).unwrap();
+        assert_eq!(db.schema_version().unwrap(), Db::LATEST_SCHEMA_VERSION);
+        assert!(!db.has_pending_migrations().unwrap());
+        let rows = db.list_days(Some(10)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].rx_bytes, 100);
+        assert_eq!(rows[0].peak_rx_at, None);
     }
 }

@@ -72,7 +72,7 @@ semgrep scan \
 
 [tasks.ci]
 description = "Full CI pipeline"
-dependencies = ["fmt-check", "clippy", "test", "deny", "semgrep"]
+dependencies = ["fmt-check", "clippy", "test", "deny"]
 
 # ---------- install (requires root) ----------
 

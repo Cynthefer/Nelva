@@ -15,8 +15,6 @@ jobs:
   release:
     name: Build and publish release
     runs-on: ubuntu-24.04
-    outputs:
-      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -42,12 +40,6 @@ jobs:
         with:
           tool: cargo-make
 
-      - name: Extract version
-        id: version
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
       - name: Verify tag matches Cargo.toml version
         run: |
           TAG_VERSION="${GITHUB_REF_NAME#v}"
@@ -63,6 +55,9 @@ jobs:
 
       - name: Build release tarball and checksum
         run: cargo make dist
+
+      - name: List dist artifacts
+        run: ls -la dist/
 
       - name: Extract release notes
         id: notes
@@ -92,7 +87,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   packages:
-    name: Build Linux packages
+    name: Build Linux packages (${{ matrix.format }})
     needs: release
     runs-on: ubuntu-24.04
     strategy:
@@ -100,13 +95,9 @@ jobs:
       matrix:
         include:
           - format: deb
-            runner: ubuntu-24.04
           - format: rpm
-            runner: ubuntu-24.04
           - format: arch
-            runner: ubuntu-24.04
           - format: apk
-            runner: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
@@ -128,10 +119,9 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
-      - name: Install packaging tools
+      - name: Install cargo-deb and cargo-generate-rpm
         if: matrix.format == 'deb' || matrix.format == 'rpm'
-        run: |
-          cargo install cargo-deb cargo-generate-rpm --locked
+        run: cargo install cargo-deb cargo-generate-rpm --locked
 
       - name: Build .deb
         if: matrix.format == 'deb'
@@ -150,76 +140,81 @@ jobs:
       - name: Build .pkg.tar.zst (Arch)
         if: matrix.format == 'arch'
         run: |
-          mkdir -p packaging/arch out
+          mkdir -p out packaging/arch
           VERSION="${GITHUB_REF_NAME#v}"
+
+          cp target/release/nelva packaging/arch/nelva-bin
+          cp LICENSE packaging/arch/LICENSE
+          cp man/nelva.1 packaging/arch/nelva.1
+          cp nelva.service packaging/arch/nelva.service
+
           cat > packaging/arch/PKGBUILD <<EOF
           pkgname=nelva
           pkgver=${VERSION}
           pkgrel=1
-          pkgdesc='System-wide bandwidth monitoring service'
+          pkgdesc='System-wide bandwidth monitoring service backed by SQLite'
           arch=('x86_64')
           url='https://github.com/Cynthefer/Nelva'
           license=('MIT')
-          options=('!debug')
+          options=('!strip')
           depends=('glibc' 'gcc-libs')
-          source=("nelva-${VERSION}.tar.gz")
-          sha256sums=('SKIP')
+          source=()
+          sha256sums=()
 
           package() {
-              install -Dm755 "target/release/nelva" "\${pkgdir}/usr/bin/nelva"
-              install -Dm644 LICENSE "\${pkgdir}/usr/share/licenses/nelva/LICENSE"
-              install -Dm644 man/nelva.1 "\${pkgdir}/usr/share/man/man1/nelva.1"
-              install -Dm644 nelva.service "\${pkgdir}/usr/lib/systemd/system/nelva.service"
+              install -Dm755 "/work/packaging/arch/nelva-bin" "\${pkgdir}/usr/bin/nelva"
+              install -Dm644 "/work/packaging/arch/LICENSE" "\${pkgdir}/usr/share/licenses/nelva/LICENSE"
+              install -Dm644 "/work/packaging/arch/nelva.1" "\${pkgdir}/usr/share/man/man1/nelva.1"
+              install -Dm644 "/work/packaging/arch/nelva.service" "\${pkgdir}/usr/lib/systemd/system/nelva.service"
           }
           EOF
-          git archive --prefix="nelva-${VERSION}/" -o "packaging/arch/nelva-${VERSION}.tar.gz" HEAD
-          docker run --rm -v "$PWD:/work" -w /work archlinux:base-devel bash -c "
-            pacman -Syu --noconfirm --needed base-devel cargo
+
+          docker run --rm -v "$PWD:/work" -w /work/packaging/arch archlinux:base-devel bash -c "
             useradd -m builder
-            chown -R builder packaging/arch
-            su builder -c 'cd packaging/arch && makepkg -f --nodeps --noconfirm'
-            cp packaging/arch/*.pkg.tar.zst /work/out/
+            chown -R builder /work/packaging/arch
+            su builder -c 'makepkg -f --nodeps --noconfirm'
           "
+          cp packaging/arch/*.pkg.tar.zst out/
           ls -la out/
 
-      - name: Build .apk (Alpine)
+      - name: Build .apk (Alpine, musl)
         if: matrix.format == 'apk'
         run: |
-          mkdir -p out /tmp/apk
+          mkdir -p out
           VERSION="${GITHUB_REF_NAME#v}"
           PKGVER="${VERSION}-r0"
-          # Stage files
-          install -Dm755 target/release/nelva /tmp/apk/usr/bin/nelva
-          install -Dm644 LICENSE /tmp/apk/usr/share/licenses/nelva/LICENSE
-          install -Dm644 man/nelva.1 /tmp/apk/usr/share/man/man1/nelva.1
-          install -Dm644 nelva.service /tmp/apk/etc/init.d/nelva
-          # Build data tarball
-          tar -czf /tmp/data.tar.gz -C /tmp/apk .
-          DATA_HASH=$(sha256sum /tmp/data.tar.gz | awk '{print $1}')
-          DATA_SIZE=$(stat -c %s /tmp/data.tar.gz)
-          # Build .PKGINFO
-          cat > /tmp/.PKGINFO <<EOF
+
+          docker run --rm -v "$PWD:/work" -w /work alpine:latest sh -c "
+            apk add --no-cache build-base cargo rust
+            cargo build --release --locked
+            mkdir -p /tmp/apk/usr/bin /tmp/apk/usr/share/licenses/nelva /tmp/apk/usr/share/man/man1 /tmp/apk/etc/init.d
+            install -Dm755 target/release/nelva /tmp/apk/usr/bin/nelva
+            install -Dm644 LICENSE /tmp/apk/usr/share/licenses/nelva/LICENSE
+            install -Dm644 man/nelva.1 /tmp/apk/usr/share/man/man1/nelva.1
+            install -Dm644 nelva.service /tmp/apk/etc/init.d/nelva
+            tar -czf /tmp/data.tar.gz -C /tmp/apk .
+            DATA_HASH=\$(sha256sum /tmp/data.tar.gz | awk '{print \$1}')
+            DATA_SIZE=\$(stat -c %s /tmp/data.tar.gz)
+            cat > /tmp/.PKGINFO <<EOF
           pkgname = nelva
           pkgver = ${PKGVER}
           pkgdesc = System-wide bandwidth monitoring service
           url = https://github.com/Cynthefer/Nelva
-          builddate = $(date +%s)
+          builddate = \$(date +%s)
           packager = Nelva
-          size = ${DATA_SIZE}
+          size = \${DATA_SIZE}
           arch = x86_64
           license = MIT
           depend = musl
-          datahash = ${DATA_HASH}
+          datahash = \${DATA_HASH}
           EOF
-          # Build control tarball
-          tar -czf /tmp/control.tar.gz -C /tmp .PKGINFO
-          # Assemble APK
-          cat /tmp/control.tar.gz /tmp/data.tar.gz > "out/nelva-${PKGVER}-x86_64.apk"
+            tar -czf /tmp/control.tar.gz -C /tmp .PKGINFO
+            cat /tmp/control.tar.gz /tmp/data.tar.gz > /work/out/nelva-${PKGVER}-x86_64.apk
+          "
           ls -la out/
 
-      - name: Upload package to release
+      - name: Upload packages to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release upload "${{ github.ref_name }}" out/* --clobber
-          echo "Uploaded packages for ${{ matrix.format }}"

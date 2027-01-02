@@ -40,12 +40,12 @@ depends = "$auto"
 section = "net"
 priority = "optional"
 assets = [
-    ["target/release/nelva", "usr/bin/nelva", "755", "root:root"],
-    ["man/nelva.1", "usr/share/man/man1/nelva.1", "644", "root:root"],
-    ["nelva.service", "lib/systemd/system/nelva.service", "644", "root:root"],
-    ["config.example.json", "usr/share/doc/nelva/config.example.json", "644", "root:root"],
-    ["README.md", "usr/share/doc/nelva/README.md", "644", "root:root"],
-    ["LICENSE", "usr/share/doc/nelva/copyright", "644", "root:root"],
+    ["target/release/nelva", "usr/bin/nelva", "755"],
+    ["man/nelva.1", "usr/share/man/man1/nelva.1", "644"],
+    ["nelva.service", "lib/systemd/system/nelva.service", "644"],
+    ["config.example.json", "usr/share/doc/nelva/config.example.json", "644"],
+    ["README.md", "usr/share/doc/nelva/README.md", "644"],
+    ["LICENSE", "usr/share/doc/nelva/copyright", "644"],
 ]
 
 [package.metadata.generate-rpm]

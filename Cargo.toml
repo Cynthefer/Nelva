@@ -29,3 +29,35 @@ opt-level = 3
 lto = true
 strip = true
 panic = "abort"
+
+[package.metadata.deb]
+name = "nelva"
+maintainer = "Ntando Khanyile <cynthefer@gmail.com>"
+copyright = "2025-2027 Ntando Khanyile"
+license-file = ["LICENSE", "4"]
+extended-description = "System-wide bandwidth monitoring service backed by SQLite"
+depends = "$auto"
+section = "net"
+priority = "optional"
+assets = [
+    ["target/release/nelva", "usr/bin/nelva", "755", "root:root"],
+    ["man/nelva.1", "usr/share/man/man1/nelva.1", "644", "root:root"],
+    ["nelva.service", "lib/systemd/system/nelva.service", "644", "root:root"],
+    ["config.example.json", "usr/share/doc/nelva/config.example.json", "644", "root:root"],
+    ["README.md", "usr/share/doc/nelva/README.md", "644", "root:root"],
+    ["LICENSE", "usr/share/doc/nelva/copyright", "644", "root:root"],
+]
+
+[package.metadata.generate-rpm]
+name = "nelva"
+summary = "System-wide bandwidth monitoring service"
+license = "MIT"
+url = "https://github.com/Cynthefer/Nelva"
+assets = [
+    { source = "target/release/nelva", dest = "/usr/bin/nelva", mode = "755" },
+    { source = "man/nelva.1", dest = "/usr/share/man/man1/nelva.1", mode = "644" },
+    { source = "nelva.service", dest = "/usr/lib/systemd/system/nelva.service", mode = "644" },
+    { source = "config.example.json", dest = "/usr/share/doc/nelva/config.example.json", mode = "644" },
+    { source = "README.md", dest = "/usr/share/doc/nelva/README.md", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/doc/nelva/LICENSE", mode = "644" },
+]
